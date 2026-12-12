@@ -103,6 +103,32 @@ test('event stream sends a snapshot, then live changes', async t => {
   await until(/event: session\ndata: .*"status":"working"/);
 });
 
+test('a refused push subscription is a 400 with its reason', async t => {
+  const ctx = await serve(); t.after(() => ctx.server.close());
+  const { headers } = await paired(ctx);
+  const refused = await ctx.post('/api/push/subscribe', { subscription: { endpoint: 'https://evil.example/push' } }, headers);
+  assert.equal(refused.status, 400);
+  assert.match((await refused.json()).error, /unsupported push service evil\.example/);
+  const allowed = await ctx.post('/api/push/subscribe', { subscription: { endpoint: 'https://jmt17.google.com/fcm/send/x' } }, headers);
+  assert.equal(allowed.status, 200);
+  assert.equal(ctx.push.subscriptions.length, 1);
+  const empty = await fetch(ctx.base + '/api/push/subscribe', { method: 'POST', headers, body: 'null' });
+  assert.equal(empty.status, 400);
+  assert.match((await empty.json()).error, /no endpoint/);
+});
+
+test('a failed save while subscribing is a logged 500 without details', async t => {
+  const ctx = await serve(); t.after(() => ctx.server.close());
+  const { headers } = await paired(ctx);
+  const logs = [];
+  ctx.server.log = line => logs.push(line);
+  ctx.push.store.save = () => { throw Error('disk full at /secret/path'); };
+  const failed = await ctx.post('/api/push/subscribe', { subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/x' } }, headers);
+  assert.equal(failed.status, 500);
+  assert.equal((await failed.json()).error, 'Internal error.');
+  assert.match(logs.join('\n'), /disk full/);
+});
+
 test('revoking a device logs it out', async t => {
   const ctx = await serve(); t.after(() => ctx.server.close());
   const { cookie, headers } = await paired(ctx);

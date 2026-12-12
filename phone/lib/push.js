@@ -6,18 +6,33 @@ const { generateKeyPairSync, createPrivateKey, createPublicKey, sign, randomUUID
 // push arrives. Only the VAPID signature (an ES256 JWT) is required.
 
 // Apple's push service is left out: it rejects the placeholder VAPID subject.
-const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^updates\.push\.services\.mozilla\.com$/, /(^|\.)notify\.windows\.com$/];
+// Chrome on Android also hands out endpoints on numbered google.com hosts (jmt17.google.com).
+const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^jmt\d{1,3}\.google\.com$/, /^updates\.push\.services\.mozilla\.com$/, /(^|\.)notify\.windows\.com$/];
 const MAX_SUBSCRIPTIONS = 20;
 const MAX_ITEMS = 30;
 const ITEM_TTL_MS = 10 * 60 * 1000;
 
 const b64url = buffer => Buffer.from(buffer).toString('base64url');
 
-function validEndpoint(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && !url.port && PUSH_HOSTS.some(re => re.test(url.hostname)) && value.length <= 2000;
-  } catch { return false; }
+// Why an endpoint is refused, or null when it is allowed.
+function endpointProblem(value) {
+  if (typeof value !== 'string') return 'no endpoint';
+  if (value.length > 2000) return 'endpoint too long';
+  let url;
+  try { url = new URL(value); } catch { return 'endpoint is not a URL'; }
+  if (url.protocol !== 'https:') return 'endpoint is not https';
+  if (url.port) return `port ${url.port} not allowed`;
+  if (!PUSH_HOSTS.some(re => re.test(url.hostname))) return `unsupported push service ${url.hostname}`;
+  return null;
+}
+
+const validEndpoint = value => endpointProblem(value) === null;
+
+// A refusal the phone should see: the HTTP layer sends it as 400 with this message.
+function refused(message) {
+  const error = Error(message);
+  error.status = 400;
+  return error;
 }
 
 function makeVapid() {
@@ -66,9 +81,16 @@ class Push {
 
   subscribe(deviceId, subscription) {
     const endpoint = subscription?.endpoint;
-    if (typeof endpoint !== 'string' || !validEndpoint(endpoint)) throw Error('This push service is not supported.');
+    const problem = endpointProblem(endpoint);
+    if (problem) {
+      this.log(`push subscription refused: ${problem}`);
+      throw refused(`This push service is not supported (${problem}).`);
+    }
     const others = this.subscriptions.filter(row => row.endpoint !== endpoint);
-    if (others.length >= MAX_SUBSCRIPTIONS) throw Error('Too many push subscriptions.');
+    if (others.length >= MAX_SUBSCRIPTIONS) {
+      this.log(`push subscription refused: already ${others.length} subscriptions (${new URL(endpoint).hostname})`);
+      throw refused('Too many push subscriptions.');
+    }
     this.store.value.subscriptions = [...others, { endpoint, deviceId, createdAt: this.now() }];
     this.store.save();
   }

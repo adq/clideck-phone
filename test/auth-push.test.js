@@ -86,7 +86,31 @@ test('endpoint allowlist covers the main push services', () => {
   assert.ok(!validEndpoint('https://web.push.apple.com/x'), 'Apple rejects the placeholder VAPID subject');
   assert.ok(!validEndpoint('https://fcm.googleapis.com.evil.com/x'));
   assert.ok(!validEndpoint('https://fcm.googleapis.com:8443/x'));
+  assert.ok(validEndpoint('https://jmt17.google.com/fcm/send/x'));
+  assert.ok(!validEndpoint('https://jmt17.google.com.evil.com/x'));
+  assert.ok(!validEndpoint('https://evil.google.com/x'));
   assert.ok(!validEndpoint('https://127.0.0.1/x'));
+});
+
+test('a refused subscription names the reason in the log and the error', () => {
+  const { store } = tempStore();
+  const logs = [];
+  const push = new Push(store, { send: async () => 201, log: line => logs.push(line) });
+  const cases = [
+    ['https://jmt17.google.com.evil.com/x', /unsupported push service jmt17\.google\.com\.evil\.com/],
+    ['http://fcm.googleapis.com/fcm/send/x', /not https/],
+    ['https://fcm.googleapis.com:8443/x', /port 8443/],
+    ['https://fcm.googleapis.com/' + 'x'.repeat(2000), /too long/],
+  ];
+  for (const [endpoint, reason] of cases) {
+    assert.throws(() => push.subscribe('d1', { endpoint }), error => error.status === 400 && reason.test(error.message));
+    assert.match(logs.at(-1), reason);
+  }
+  assert.equal(push.subscriptions.length, 0);
+  for (let i = 0; i < 20; i++) push.subscribe('d1', { endpoint: `https://fcm.googleapis.com/fcm/send/${i}` });
+  assert.throws(() => push.subscribe('d1', { endpoint: 'https://fcm.googleapis.com/fcm/send/new' }),
+    error => error.status === 400 && /Too many/.test(error.message));
+  assert.match(logs.at(-1), /already 20 subscriptions/);
 });
 
 test('stored subscriptions the allowlist refuses are dropped on load', () => {

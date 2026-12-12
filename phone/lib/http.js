@@ -128,12 +128,12 @@ class PhoneServer {
     if (path === '/api/sessions' && req.method === 'GET') return sendJson(res, 200, { sessions: this.hub.list() });
     if (path === '/api/push/subscribe' && req.method === 'POST') {
       const body = await readJson(req);
-      this.push.subscribe(device.id, body.subscription);
+      this.push.subscribe(device.id, body?.subscription);
       return sendJson(res, 200, { ok: true });
     }
     if (path === '/api/push/unsubscribe' && req.method === 'POST') {
       const body = await readJson(req);
-      this.push.unsubscribe(device.id, String(body.endpoint || ''));
+      this.push.unsubscribe(device.id, String(body?.endpoint || ''));
       return sendJson(res, 200, { ok: true });
     }
     if (path === '/api/push/pending' && req.method === 'GET') return sendJson(res, 200, this.push.pending(device.id));

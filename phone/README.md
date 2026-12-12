@@ -83,7 +83,7 @@ Check this before turning the setting on. When OpenCode next asks for permission
 - Every request needs the pairing cookie. Only a hash of each phone's token is stored.
 - Requests that change anything must come from the page itself (same origin, JSON body).
 - Pairing codes are 8 characters, single use, valid for 10 minutes and destroyed after 5 wrong attempts.
-- Push messages carry no text. The phone fetches the text from your computer when a push arrives, so the push service sees nothing readable. Only Chrome, Firefox and Edge push services are accepted. Safari is not supported.
+- Push messages carry no text. The phone fetches the text from your computer when a push arrives, so the push service sees nothing readable. Only the Chrome (Google), Firefox and Edge push services are accepted. Safari is not supported. A refused subscription is logged with the reason.
 
 ## Known limits
 
