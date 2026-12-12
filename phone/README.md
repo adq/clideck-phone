@@ -38,13 +38,26 @@ The page listens only on `127.0.0.1`. Tailscale publishes it to your own devices
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Port | 7843 | The local port the page listens on. Point `tailscale serve` at it. |
+| Port | 7843 | The local port the page listens on. Point `tailscale serve` or your reverse proxy at it. |
+| Access | Paired phones | **Paired phones**: each phone needs a one-time code, and notifications work over HTTPS (for example Tailscale). **Trusted network, no pairing**: plain HTTP on a network you trust, no notifications. See Using it without pairing below. |
+| Allowed host names | (empty) | Trusted network mode only: the names phones use to open the page, such as `mybox`. IPv4 addresses and `localhost` always work. |
 | Notify when a session needs you | On | Push when an approval prompt appears. |
 | Notify for clideck notify messages | On | Push the messages agents send with `clideck notify`. |
 | Notify for every finished reply | Off | Push each final reply. |
 | Answer OpenCode approvals from the phone | Off | See OpenCode approvals below. |
 
 No push is sent while the page is open and visible on a phone.
+
+### Using it without pairing
+
+Set **Access** to **Trusted network, no pairing** only when the page is reachable from a network you trust, such as your home LAN behind a reverse proxy. In this mode:
+
+- Any browser that can reach the page can read your sessions, send prompts and answer approvals. No code or cookie is needed.
+- Requests that change anything must still come from the page itself.
+- The page refuses host names other than IPv4 addresses, `localhost` and the ones in **Allowed host names**, so a web page cannot reach it under its own domain name (DNS rebinding). Your reverse proxy should pass the original `Host` header through.
+- Over plain HTTP, Chrome does not allow notifications. Everything else works. Chrome's setting that treats an insecure address as secure turns notifications on for that phone.
+- All browsers share one notification history, so notifications are reliable on one browser only.
+- Switching back to **Paired phones** disconnects every browser that came in without it and drops their notifications.
 
 ## Commands
 
@@ -80,7 +93,7 @@ Check this before turning the setting on. When OpenCode next asks for permission
 ## Security
 
 - The page listens only on `127.0.0.1`. Tailscale serve makes it reachable from your tailnet only.
-- Every request needs the pairing cookie. Only a hash of each phone's token is stored.
+- With pairing on, every request needs the pairing cookie. Only a hash of each phone's token is stored. In Trusted network mode, see Using it without pairing.
 - Requests that change anything must come from the page itself (same origin, JSON body).
 - Pairing codes are 8 characters, single use, valid for 10 minutes and destroyed after 5 wrong attempts.
 - Push messages carry no text. The phone fetches the text from your computer when a push arrives, so the push service sees nothing readable. Only the Chrome (Google), Firefox and Edge push services are accepted. Safari is not supported. A refused subscription is logged with the reason.

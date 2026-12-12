@@ -355,12 +355,19 @@ function saveDraft(id, value) {
   else localStorage.setItem(`draft:${id}`, JSON.stringify(value));
 }
 
+// crypto.randomUUID only exists on HTTPS pages; plain HTTP on a LAN needs the fallback.
+function newRequestId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 async function sendPrompt(id, textarea, button) {
   const text = textarea.value;
   if (!text.trim()) return;
   const row = { id };
   const saved = draftFor(row.id);
-  const requestId = saved.requestId && saved.text === text ? saved.requestId : crypto.randomUUID();
+  const requestId = saved.requestId && saved.text === text ? saved.requestId : newRequestId();
   saveDraft(row.id, { text, requestId });
   button.disabled = true;
   try {
@@ -427,6 +434,10 @@ async function pushSubscription() {
 
 async function renderMenu() {
   const button = $('#push-toggle');
+  // The access mode can change while the page is open.
+  state.me = await api('/api/me').catch(() => state.me);
+  $('#unpair').hidden = state.me?.pairing === false;
+  if (!window.isSecureContext) { button.textContent = 'Notifications need HTTPS'; button.disabled = true; return; }
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) { button.textContent = 'Notifications not supported here'; button.disabled = true; return; }
   const subscription = await pushSubscription().catch(() => null);
   button.textContent = subscription ? 'Turn off notifications' : 'Turn on notifications';
@@ -453,9 +464,10 @@ async function togglePush() {
 
 async function unpair() {
   if (!confirm('Unpair this phone? You will need a new code to use it again.')) return;
+  try { await api('/api/logout', {}); }
+  catch (error) { if (error.status !== 401) { toast(error.message); return; } }
   const subscription = await pushSubscription().catch(() => null);
   if (subscription) await subscription.unsubscribe().catch(() => {});
-  await api('/api/logout', {}).catch(() => {});
   unpaired();
 }
 

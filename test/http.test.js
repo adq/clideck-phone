@@ -4,10 +4,11 @@ const { join } = require('node:path');
 const { Hub } = require('../phone/lib/hub');
 const { Auth } = require('../phone/lib/auth');
 const { Push } = require('../phone/lib/push');
-const { PhoneServer } = require('../phone/lib/http');
+const http = require('node:http');
+const { PhoneServer, allowedHost } = require('../phone/lib/http');
 const { tempStore, fakeApi, manualTimers } = require('./helpers');
 
-async function serve() {
+async function serve({ requirePairing, allowedHosts } = {}) {
   const api = fakeApi();
   const { store } = tempStore();
   const auth = new Auth(store);
@@ -15,7 +16,7 @@ async function serve() {
   let server;
   const hub = new Hub(api, { store, timers: manualTimers(), onChange: (kind, data) => server?.broadcast(kind, data) });
   await hub.start();
-  server = new PhoneServer({ dir: join(__dirname, '..', 'phone'), hub, auth, push });
+  server = new PhoneServer({ dir: join(__dirname, '..', 'phone'), hub, auth, push, requirePairing, allowedHosts });
   const port = await server.listen(0);
   const base = `http://127.0.0.1:${port}`;
   const origin = { Origin: base, 'Content-Type': 'application/json' };
@@ -127,6 +128,92 @@ test('a failed save while subscribing is a logged 500 without details', async t 
   assert.equal(failed.status, 500);
   assert.equal((await failed.json()).error, 'Internal error.');
   assert.match(logs.join('\n'), /disk full/);
+});
+
+test('with pairing off, any same-origin browser gets in without a cookie', async t => {
+  let pairing = false;
+  const ctx = await serve({ requirePairing: () => pairing }); t.after(() => ctx.server.close());
+  const me = await fetch(`${ctx.base}/api/me`);
+  assert.equal(me.status, 200);
+  const body = await me.json();
+  assert.equal(body.pairing, false);
+  assert.equal(body.device.id, 'open');
+  assert.equal((await fetch(`${ctx.base}/api/sessions`)).status, 200);
+  assert.equal((await ctx.post('/api/pair', { code: 'ABCDEFGH' })).status, 409);
+  assert.equal((await ctx.post('/api/logout', {})).status, 409);
+  const crossSite = await ctx.post('/api/push/subscribe', {}, { Origin: 'http://evil.example', 'Content-Type': 'application/json' });
+  assert.equal(crossSite.status, 403);
+  pairing = true;
+  assert.equal((await fetch(`${ctx.base}/api/me`)).status, 401);
+});
+
+// fetch() cannot set Host, so raw requests test host names.
+function raw(base, { method = 'GET', path = '/', headers = {}, body, beforeEnd } = {}) {
+  return new Promise((resolve, reject) => {
+    const request = http.request(base + path, { method, headers }, response => {
+      let text = ''; response.on('data', chunk => { text += chunk; }); response.on('end', () => resolve({ status: response.statusCode, text }));
+    });
+    request.on('error', reject);
+    if (body === undefined) { request.end(); return; }
+    const half = Math.floor(body.length / 2);
+    request.write(body.slice(0, half));
+    setTimeout(() => { beforeEnd?.(); request.end(body.slice(half)); }, 50);
+  });
+}
+
+test('host names: IPv4, localhost and configured names only', () => {
+  const req = host => ({ headers: { host } });
+  assert.ok(allowedHost(req('192.168.1.20:7843'), []));
+  assert.ok(allowedHost(req('localhost:7843'), []));
+  assert.ok(allowedHost(req('MyBox:7843'), ['mybox']));
+  assert.ok(allowedHost(req('mybox.:7843'), ['mybox']));
+  assert.ok(!allowedHost(req('[fe80::1]:7843'), []));
+  assert.ok(!allowedHost(req('evil.example:7843'), ['mybox']));
+  assert.ok(!allowedHost(req(''), []));
+});
+
+test('open mode refuses unknown host names, even with a matching Origin', async t => {
+  const ctx = await serve({ requirePairing: () => false, allowedHosts: () => ['mybox'] }); t.after(() => ctx.server.close());
+  const rebound = await raw(ctx.base, { path: '/api/sessions', headers: { Host: 'evil.example:7843' } });
+  assert.equal(rebound.status, 403);
+  const page = await raw(ctx.base, { path: '/', headers: { Host: 'evil.example:7843' } });
+  assert.equal(page.status, 403);
+  const named = await raw(ctx.base, { path: '/api/sessions', headers: { Host: 'mybox:7843' } });
+  assert.equal(named.status, 200);
+});
+
+test('a request started in open mode is refused if pairing is turned on before its body ends', async t => {
+  let pairing = false;
+  const ctx = await serve({ requirePairing: () => pairing }); t.after(() => ctx.server.close());
+  const host = new URL(ctx.base).host;
+  const sessionId = ctx.api.sessions[0].sessionId;
+  const body = JSON.stringify({ requestId: 'r-mid-switch', text: 'hello' });
+  const response = await raw(ctx.base, {
+    method: 'POST', path: `/api/sessions/${sessionId}/prompt`, body,
+    headers: { Host: host, Origin: `http://${host}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+    beforeEnd: () => { pairing = true; },
+  });
+  assert.equal(response.status, 401);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(!ctx.api.calls.some(call => call.includes('r-mid-switch')));
+
+  // Switched to paired and straight back to open while the body was arriving: still refused.
+  pairing = false;
+  const flipped = await raw(ctx.base, {
+    method: 'POST', path: `/api/sessions/${sessionId}/prompt`, body,
+    headers: { Host: host, Origin: `http://${host}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+    beforeEnd: () => { ctx.server.pairingTurnedOn(); },
+  });
+  assert.equal(flipped.status, 401);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(!ctx.api.calls.some(call => call.includes('r-mid-switch')));
+
+  // The same prompt with no switch is accepted, so the refusals above came from the switch.
+  const accepted = await raw(ctx.base, {
+    method: 'POST', path: `/api/sessions/${sessionId}/prompt`, body,
+    headers: { Host: host, Origin: `http://${host}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+  });
+  assert.equal(accepted.status, 200);
 });
 
 test('revoking a device logs it out', async t => {

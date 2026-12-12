@@ -1,21 +1,87 @@
 {
   "id": "phone",
   "name": "Phone",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "apiVersion": 1,
   "enabledByDefault": true,
-  "description": "A fast phone page for CliDeck over Tailscale: see every session, read its chat, send prompts, answer approval prompts and get push notifications. Listens only on 127.0.0.1; publish it to your tailnet with tailscale serve.",
+  "description": "A fast phone page for CliDeck: see every session, read its chat, send prompts, answer approval prompts and get push notifications. Listens on 127.0.0.1; reach it through tailscale serve or a reverse proxy.",
   "icon": "phone",
   "commands": [
-    { "name": "status", "description": "Show the phone page's port, paired phones, push subscriptions and the next setup step.", "usage": "phone/status" },
-    { "name": "pair", "description": "Create a one-time pairing code (valid 10 minutes) to enter on the phone.", "usage": "phone/pair" },
-    { "name": "devices", "description": "List paired phones, or revoke one by its ID.", "usage": "phone/devices [revoke <device-id>]" }
+    {
+      "name": "status",
+      "description": "Show the phone page's port, paired phones, push subscriptions and the next setup step.",
+      "usage": "phone/status"
+    },
+    {
+      "name": "pair",
+      "description": "Create a one-time pairing code (valid 10 minutes) to enter on the phone.",
+      "usage": "phone/pair"
+    },
+    {
+      "name": "devices",
+      "description": "List paired phones, or revoke one by its ID.",
+      "usage": "phone/devices [revoke <device-id>]"
+    }
   ],
   "settings": [
-    { "key": "port", "label": "Port", "type": "number", "default": 7843, "min": 1024, "max": 65535, "description": "The phone page listens on 127.0.0.1 at this port. Point tailscale serve at it." },
-    { "key": "push-approvals", "label": "Notify when a session needs you", "type": "toggle", "default": true },
-    { "key": "push-notices", "label": "Notify for clideck notify messages", "type": "toggle", "default": true },
-    { "key": "push-replies", "label": "Notify for every finished reply", "type": "toggle", "default": false },
-    { "key": "opencode-approvals", "label": "Answer OpenCode approvals from the phone", "type": "toggle", "default": false, "group": "Advanced", "description": "Turn on only after checking that CliDeck shows OpenCode sessions as needing you when OpenCode asks for permission." }
+    {
+      "key": "port",
+      "label": "Port",
+      "type": "number",
+      "default": 7843,
+      "min": 1024,
+      "max": 65535,
+      "description": "The phone page listens on 127.0.0.1 at this port. Point tailscale serve or your reverse proxy at it."
+    },
+    {
+      "key": "access",
+      "label": "Access",
+      "type": "select",
+      "default": "paired",
+      "options": [
+        {
+          "value": "paired",
+          "label": "Paired phones (HTTPS, for example Tailscale)"
+        },
+        {
+          "value": "open",
+          "label": "Trusted network, no pairing (plain HTTP, no notifications)"
+        }
+      ],
+      "description": "Paired phones: each phone needs a one-time code, and notifications work over HTTPS. Trusted network: any browser that can reach the page can read your sessions and send prompts, with no code. Use it only behind a reverse proxy on a network you trust."
+    },
+    {
+      "key": "allowed-hosts",
+      "label": "Allowed host names",
+      "type": "text",
+      "default": "",
+      "description": "Trusted network mode only: host names the page may be opened by, separated by spaces, for example mybox mybox.lan. IPv4 addresses and localhost always work. Other names are refused, so a web page cannot reach the page under its own domain name."
+    },
+    {
+      "key": "push-approvals",
+      "label": "Notify when a session needs you",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "key": "push-notices",
+      "label": "Notify for clideck notify messages",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "key": "push-replies",
+      "label": "Notify for every finished reply",
+      "type": "toggle",
+      "default": false
+    },
+    {
+      "key": "opencode-approvals",
+      "label": "Answer OpenCode approvals from the phone",
+      "type": "toggle",
+      "default": false,
+      "group": "Advanced",
+      "description": "Turn on only after checking that CliDeck shows OpenCode sessions as needing you when OpenCode asks for permission."
+    }
   ]
 }

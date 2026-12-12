@@ -43,6 +43,16 @@ function readJson(req) {
   });
 }
 
+// In open mode there is no login, so the Host header must name this computer:
+// an IPv4 address, localhost, or a configured name (IPv6 addresses are not accepted). That stops a web page from
+// reaching the page under its own domain name (DNS rebinding).
+function allowedHost(req, names) {
+  const host = String(req.headers.host || '').toLowerCase();
+  const name = host.replace(/:\d+$/, '').replace(/\.$/, '');
+  if (!name) return false;
+  return name === 'localhost' || /^\d{1,3}(\.\d{1,3}){3}$/.test(name) || names.includes(name);
+}
+
 // A state-changing request must come from this page: same origin as the Host it was sent to.
 function sameOrigin(req) {
   const origin = req.headers.origin;
@@ -50,9 +60,13 @@ function sameOrigin(req) {
   try { return new URL(origin).host === req.headers.host; } catch { return false; }
 }
 
+const OPEN_DEVICE = Object.freeze({ id: 'open', name: 'Any browser (pairing off)' });
+
 class PhoneServer {
-  constructor({ dir, hub, auth, push, log = () => {} }) {
+  constructor({ dir, hub, auth, push, log = () => {}, requirePairing = () => true, allowedHosts = () => [] }) {
     this.dir = dir; this.hub = hub; this.auth = auth; this.push = push; this.log = log;
+    this.requirePairing = requirePairing; this.allowedHosts = allowedHosts;
+    this.pairingEpoch = 0; // goes up each time pairing is turned on
     this.clients = new Set(); // { res, device }
     this.server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 10_000, requestTimeout: 30_000 },
       (req, res) => this.handle(req, res).catch(error => {
@@ -93,6 +107,9 @@ class PhoneServer {
     this.broadcastRaw(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   }
 
+  // Called when pairing is turned on: open-mode requests already in progress are refused.
+  pairingTurnedOn() { this.pairingEpoch += 1; this.disconnectDevice(OPEN_DEVICE.id); }
+
   disconnectDevice(deviceId) {
     for (const client of [...this.clients]) if (client.device.id === deviceId) { client.res.end(); this.clients.delete(client); }
   }
@@ -103,6 +120,12 @@ class PhoneServer {
     res.setHeader('Content-Security-Policy', CSP);
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
+    const pairing = this.requirePairing();
+    if (!pairing && !allowedHost(req, this.allowedHosts())) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('This host name is not allowed. Add it to Allowed host names in the Phone settings.');
+      return;
+    }
 
     if (req.method === 'GET' && STATIC[path]) return this.serveStatic(res, ...STATIC[path]);
 
@@ -110,6 +133,7 @@ class PhoneServer {
     if (req.method !== 'GET' && !sameOrigin(req)) return sendJson(res, 403, { error: 'Cross-site request refused.' });
 
     if (path === '/api/pair' && req.method === 'POST') {
+      if (!pairing) return sendJson(res, 409, { error: 'Pairing is off: Access is set to Trusted network in the Phone settings.' });
       const body = await readJson(req);
       try {
         const { device, token } = this.auth.pair(body.code, body.name);
@@ -118,26 +142,35 @@ class PhoneServer {
       } catch (error) { return sendJson(res, 401, { error: error.message }); }
     }
 
-    const device = this.auth.identify(req.headers.cookie);
+    // With pairing off, every browser that can reach the page shares one open device.
+    const device = pairing ? this.auth.identify(req.headers.cookie) : OPEN_DEVICE;
     if (!device) return sendJson(res, 401, { error: 'Pair this phone first.', pair: true });
+    // Access is decided before the body arrives; if pairing was turned on meanwhile, refuse.
+    const epoch = this.pairingEpoch;
+    const readBody = async () => {
+      const body = await readJson(req);
+      if (!pairing && (this.requirePairing() || this.pairingEpoch !== epoch)) throw Object.assign(Error('Pairing is now required. Reload the page.'), { status: 401 });
+      return body;
+    };
 
     if (path === '/events' && req.method === 'GET') return this.events(req, res, device);
     if (path === '/api/me' && req.method === 'GET') {
-      return sendJson(res, 200, { device: { id: device.id, name: device.name }, vapidPublicKey: this.push.publicKey });
+      return sendJson(res, 200, { device: { id: device.id, name: device.name }, pairing, vapidPublicKey: this.push.publicKey });
     }
     if (path === '/api/sessions' && req.method === 'GET') return sendJson(res, 200, { sessions: this.hub.list() });
     if (path === '/api/push/subscribe' && req.method === 'POST') {
-      const body = await readJson(req);
+      const body = await readBody();
       this.push.subscribe(device.id, body?.subscription);
       return sendJson(res, 200, { ok: true });
     }
     if (path === '/api/push/unsubscribe' && req.method === 'POST') {
-      const body = await readJson(req);
+      const body = await readBody();
       this.push.unsubscribe(device.id, String(body?.endpoint || ''));
       return sendJson(res, 200, { ok: true });
     }
     if (path === '/api/push/pending' && req.method === 'GET') return sendJson(res, 200, this.push.pending(device.id));
     if (path === '/api/logout' && req.method === 'POST') {
+      if (!pairing) return sendJson(res, 409, { error: 'Pairing is off: Access is set to Trusted network in the Phone settings.' });
       this.push.forgetDevice(device.id);
       this.auth.revoke(device.id);
       this.disconnectDevice(device.id);
@@ -155,7 +188,7 @@ class PhoneServer {
       catch (error) { return sendJson(res, 404, { error: error.message }); }
     }
     if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed.' });
-    const body = await readJson(req);
+    const body = await readBody();
     if (action === 'prompt') {
       try { return sendJson(res, 200, { request: this.hub.submit(sessionId, body.requestId, body.text) }); }
       catch (error) { return sendJson(res, 409, { error: error.message }); }
@@ -191,4 +224,4 @@ class PhoneServer {
   }
 }
 
-module.exports = { PhoneServer, sameOrigin };
+module.exports = { OPEN_DEVICE, PhoneServer, sameOrigin, allowedHost };

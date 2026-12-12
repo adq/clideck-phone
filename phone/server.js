@@ -67,11 +67,17 @@ async function activate(api) {
     notifyPhones(session ? session.name : 'CliDeck', String(notice.text || ''), session?.id);
   });
 
+  const requirePairing = () => api.getSetting('access') !== 'open';
+  const allowedHosts = () => String(api.getSetting('allowed-hosts') || '').toLowerCase().split(/[\s,]+/).filter(Boolean);
+  let pairingWas = requirePairing();
+  let hostsWere = allowedHosts().join(' ');
+  // Open-mode subscriptions left from before a restart into paired mode.
+  if (pairingWas && push.subscriptions.some(row => row.deviceId === 'open')) push.forgetDevice('open');
   const restartServer = async () => {
     const wanted = Number(api.getSetting('port')) || 7843;
     if (server && port === wanted) return;
     if (server) { await server.close(); server = null; }
-    const next = new PhoneServer({ dir: api.dir, hub, auth, push, log: message => api.log(message) });
+    const next = new PhoneServer({ dir: api.dir, hub, auth, push, log: message => api.log(message), requirePairing, allowedHosts });
     try {
       port = await next.listen(wanted);
       server = next; listenError = '';
@@ -87,7 +93,16 @@ async function activate(api) {
   // Settings changes can arrive back to back; restarts run one at a time.
   let serverJob = Promise.resolve();
   const startServer = () => (serverJob = serverJob.then(restartServer).catch(error => api.log(`phone: ${error.message}`)));
-  api.onSettingsChange(() => { startServer(); });
+  api.onSettingsChange(() => {
+    // Turning pairing back on drops every browser that came in without it.
+    const pairing = requirePairing();
+    if (pairing && !pairingWas) { server?.pairingTurnedOn(); push.forgetDevice('open'); }
+    // Streams opened under a host name that may no longer be allowed reconnect and are checked again.
+    const hosts = allowedHosts().join(' ');
+    if (!pairing && hosts !== hostsWere) server?.disconnectDevice('open');
+    pairingWas = pairing; hostsWere = hosts;
+    startServer();
+  });
   api.onShutdown(async () => {
     hub.close();
     await serverJob;
@@ -98,13 +113,15 @@ async function activate(api) {
     const host = await tailnetName();
     const ready = Boolean(server);
     const next = !ready ? listenError || 'The phone page is not running.'
+      : !requirePairing() ? (push.subscriptions.some(row => row.deviceId === 'open') ? 'Ready. Pairing is off: any browser that can reach the page can use it.'
+        : `Pairing is off. Open the address your reverse proxy serves for 127.0.0.1:${port} on the phone, and add its host name to Allowed host names. Notifications need HTTPS.`)
       : !auth.devices.length ? `Run tailscale serve --bg ${port} on this computer, open ${host ? `https://${host}` : 'this computer\'s tailnet address'} on the phone, then create a code with clideck phone/pair.`
       : !push.subscriptions.length ? 'Paired. Turn on notifications from the phone page\'s menu to get push alerts.'
       : 'Ready.';
     return {
       ok: ready, port: ready ? port : null, local: ready ? `http://127.0.0.1:${port}` : null,
       tailnet: host ? `https://${host}` : null,
-      devices: auth.list().length, pushSubscriptions: push.subscriptions.length, viewers: server?.viewers || 0, next,
+      pairing: requirePairing(), devices: auth.list().length, pushSubscriptions: push.subscriptions.length, viewers: server?.viewers || 0, next,
     };
   };
   const json = value => ({ stdout: `${JSON.stringify(value, null, 2)}\n` });
@@ -118,6 +135,7 @@ async function activate(api) {
   api.registerCommand('pair', async ({ args }) => {
     if (args.length) return fail(Error('Use phone/pair.'));
     if (!server) return fail(Error(listenError || 'The phone page is not running.'));
+    if (!requirePairing()) return fail(Error('Pairing is off: Access is set to Trusted network in the Phone settings.'));
     const { code, expiresAt } = auth.createCode();
     return json({ ok: true, code, expiresAt: new Date(expiresAt).toISOString(),
       next: 'Open the phone page and enter this code. It works once and expires in 10 minutes.' });
@@ -136,6 +154,7 @@ async function activate(api) {
   // Desktop Settings card: a Pair button shows the code in a toast.
   api.onClientMessage('pair', async (data, context) => {
     if (!server) { context.reply('paired', { ok: false, message: listenError || 'The phone page is not running.' }); return; }
+    if (!requirePairing()) { context.reply('paired', { ok: false, message: 'Pairing is off: Access is set to Trusted network in the Phone settings.' }); return; }
     const { code, expiresAt } = auth.createCode();
     context.reply('paired', { ok: true, code, expiresAt, ...(await status()) });
   });
