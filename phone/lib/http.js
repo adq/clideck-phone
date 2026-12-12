@@ -60,21 +60,42 @@ function sameOrigin(req) {
   try { return new URL(origin).host === req.headers.host; } catch { return false; }
 }
 
+// Writes screen frames to one stream. While the connection is backed up, only
+// the newest frame is kept and sent when it drains, so frames never arrive out
+// of order. The ended frame is the last one; the stream closes after it.
+function screenWriter(res, finish) {
+  let blocked = false, pending = null, done = false;
+  const write = view => { blocked = !res.write(`event: screen\ndata: ${JSON.stringify(view)}\n\n`); };
+  res.on('drain', () => {
+    blocked = false;
+    if (pending && !done) { const view = pending; pending = null; write(view); }
+  });
+  return view => {
+    if (done) return;
+    if (view.ended) { done = true; pending = null; write(view); finish(); res.end(); return; }
+    if (blocked) pending = view; else write(view);
+  };
+}
+
 const OPEN_DEVICE = Object.freeze({ id: 'open', name: 'Any browser (pairing off)' });
 
 class PhoneServer {
-  constructor({ dir, hub, auth, push, log = () => {}, requirePairing = () => true, allowedHosts = () => [] }) {
-    this.dir = dir; this.hub = hub; this.auth = auth; this.push = push; this.log = log;
+  constructor({ dir, hub, auth, push, screens = null, log = () => {}, requirePairing = () => true, allowedHosts = () => [] }) {
+    this.dir = dir; this.hub = hub; this.auth = auth; this.push = push; this.screens = screens; this.log = log;
     this.requirePairing = requirePairing; this.allowedHosts = allowedHosts;
     this.pairingEpoch = 0; // goes up each time pairing is turned on
     this.clients = new Set(); // { res, device }
+    this.screenClients = new Set(); // { res, device, stop }: live terminal streams, not counted as viewers
     this.server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 10_000, requestTimeout: 30_000 },
       (req, res) => this.handle(req, res).catch(error => {
         if (!res.headersSent) sendJson(res, error.status || 500, { error: error.status ? error.message : 'Internal error.' });
         else res.end();
         if (!error.status) this.log(`phone http: ${error.stack || error.message}`);
       }));
-    this.heartbeat = setInterval(() => this.broadcastRaw(': keep-alive\n\n'), HEARTBEAT_MS);
+    this.heartbeat = setInterval(() => {
+      this.broadcastRaw(': keep-alive\n\n');
+      for (const client of this.screenClients) client.res.write(': keep-alive\n\n');
+    }, HEARTBEAT_MS);
     this.heartbeat.unref();
   }
 
@@ -92,6 +113,8 @@ class PhoneServer {
     clearInterval(this.heartbeat);
     for (const client of this.clients) client.res.end();
     this.clients.clear();
+    for (const client of this.screenClients) { client.stop(); client.res.end(); }
+    this.screenClients.clear();
     const closed = new Promise(resolve => this.server.close(() => resolve()));
     this.server.closeAllConnections?.();
     await closed;
@@ -112,6 +135,7 @@ class PhoneServer {
 
   disconnectDevice(deviceId) {
     for (const client of [...this.clients]) if (client.device.id === deviceId) { client.res.end(); this.clients.delete(client); }
+    for (const client of [...this.screenClients]) if (client.device.id === deviceId) { client.stop(); client.res.end(); this.screenClients.delete(client); }
   }
 
   async handle(req, res) {
@@ -178,7 +202,7 @@ class PhoneServer {
       return sendJson(res, 200, { ok: true });
     }
 
-    const match = /^\/api\/sessions\/([a-zA-Z0-9-]{1,100})\/(turns|prompt|choose|clear)$/.exec(path);
+    const match = /^\/api\/sessions\/([a-zA-Z0-9-]{1,100})\/(turns|screen|prompt|choose|clear)$/.exec(path);
     if (!match) return sendJson(res, 404, { error: 'Not found.' });
     const [, sessionId, action] = match;
 
@@ -187,6 +211,7 @@ class PhoneServer {
       try { return sendJson(res, 200, { session: this.hub.get(sessionId), turns: await this.hub.getTurns(sessionId, count) }); }
       catch (error) { return sendJson(res, 404, { error: error.message }); }
     }
+    if (action === 'screen' && req.method === 'GET') return this.screenStream(req, res, device, sessionId);
     if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed.' });
     const body = await readBody();
     if (action === 'prompt') {
@@ -222,6 +247,21 @@ class PhoneServer {
     this.clients.add(client);
     req.on('close', () => this.clients.delete(client));
   }
+
+  // The live terminal of one session, as plain text lines, while the phone shows it.
+  screenStream(req, res, device, sessionId) {
+    if (!this.screens) return sendJson(res, 404, { error: 'The live terminal needs a newer CliDeck.' });
+    if (!this.hub.get(sessionId)) return sendJson(res, 404, { error: 'Session no longer exists.' });
+    if (!this.hub.isLive(sessionId)) return sendJson(res, 409, { error: 'The session is not running.' });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no' });
+    res.write('retry: 3000\n\n');
+    const client = { res, device, stop: () => {} };
+    this.screenClients.add(client);
+    const finish = () => { client.stop(); this.screenClients.delete(client); };
+    client.stop = this.screens.watch(sessionId, screenWriter(res, finish));
+    req.on('close', finish);
+  }
 }
 
-module.exports = { OPEN_DEVICE, PhoneServer, sameOrigin, allowedHost };
+module.exports = { OPEN_DEVICE, PhoneServer, sameOrigin, allowedHost, screenWriter };

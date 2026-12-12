@@ -6,7 +6,12 @@ const $ = (selector) => document.querySelector(selector);
 const state = {
   sessions: new Map(), turns: [], turnsFor: null, loadingTurns: false,
   source: null, connected: false, paired: true, me: null, choosing: false,
+  view: stored('view') === 'terminal' ? 'terminal' : 'chat', wrap: stored('wrap') === '1',
+  term: null, // { id, source, lines, cols, message }
 };
+// View preferences are optional: a browser that blocks storage uses the defaults.
+function stored(key) { try { return localStorage.getItem(key); } catch { return null; } }
+function store(key, value) { try { localStorage.setItem(key, value); } catch {} }
 const ORDER = { 'needs-you': 0, working: 1, idle: 2, unknown: 3, stopped: 4 };
 const STATUS_TEXT = { 'needs-you': 'Needs you', working: 'Working', idle: 'Idle', unknown: 'Status not known yet', stopped: 'Stopped' };
 
@@ -71,8 +76,10 @@ function connect() {
   });
   source.addEventListener('session', (event) => {
     const row = JSON.parse(event.data);
+    const wasLive = state.sessions.get(row.id)?.live;
     state.sessions.set(row.id, row);
-    if (currentId() === row.id) renderSessionDock(); else if (!currentId()) renderList();
+    if (currentId() === row.id) { renderSessionDock(); if (wasLive !== row.live) { if (row.live) closeTerm(); renderTerm(true); } }
+    else if (!currentId()) renderList();
   });
   source.addEventListener('removed', (event) => {
     state.sessions.delete(JSON.parse(event.data).id);
@@ -109,6 +116,7 @@ function unpaired() {
 }
 
 function disconnect() {
+  closeTerm();
   if (state.source) state.source.close();
   state.source = null; state.connected = false; renderConn();
 }
@@ -117,7 +125,7 @@ function disconnect() {
 // looking and sends push notifications instead.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) disconnect();
-  else { connect(); if (currentId()) loadTurns(currentId()); }
+  else { connect(); if (currentId()) { loadTurns(currentId()); if (state.view === 'terminal') openTerm(currentId()); } }
 });
 window.addEventListener('pagehide', disconnect);
 
@@ -130,6 +138,7 @@ function currentId() {
 
 window.addEventListener('hashchange', () => {
   const id = currentId();
+  if (state.term && state.term.id !== id) closeTerm();
   if (id) loadTurns(id); else { state.turns = []; state.turnsFor = null; }
   render();
 });
@@ -242,11 +251,83 @@ function richText(text) {
 function renderSession(id) {
   const row = state.sessions.get(id);
   $('#title-text').textContent = row ? row.name : 'Session';
+  const tabs = el('div', { class: 'tabs', id: 'tabs' });
   const chat = el('div', { class: 'chat', id: 'chat' });
+  const term = el('div', { class: 'term', id: 'term' });
   const dock = el('div', { class: 'dock', id: 'dock' }, el('div', { id: 'dock-status' }), el('div', { id: 'composer' }));
-  $('#view').replaceChildren(chat, dock);
+  $('#view').replaceChildren(tabs, chat, term, dock);
+  renderTabs();
   renderChat(false);
+  renderTerm(false);
   renderSessionDock();
+}
+
+// ---- live terminal ----------------------------------------------------------
+
+function setView(view) {
+  state.view = view; store('view', view);
+  renderTabs();
+  if (view === 'chat') { closeTerm(); renderChat(false); }
+  else renderTerm(false);
+}
+
+function renderTabs() {
+  const id = currentId();
+  const tabs = $('#tabs');
+  if (!id || !tabs) return;
+  const terminal = state.view === 'terminal';
+  tabs.replaceChildren(
+    el('button', { class: terminal ? '' : 'on', 'aria-pressed': String(!terminal), onclick: () => setView('chat') }, 'Chat'),
+    el('button', { class: terminal ? 'on' : '', 'aria-pressed': String(terminal), onclick: () => setView('terminal') }, 'Terminal'),
+    terminal ? el('button', { class: `wrap${state.wrap ? ' on' : ''}`, 'aria-pressed': String(state.wrap), onclick: () => {
+      state.wrap = !state.wrap; store('wrap', state.wrap ? '1' : '0'); renderTabs(); renderTerm(true);
+    } }, 'Wrap') : null);
+  $('#chat').hidden = terminal;
+  $('#term').hidden = !terminal;
+}
+
+function openTerm(id) {
+  if (document.hidden || !state.paired) return;
+  if (state.term?.id === id && state.term.source) return;
+  closeTerm();
+  const source = new EventSource(`/api/sessions/${id}/screen`);
+  const term = { id, source, lines: null, cols: 0, message: '' };
+  state.term = term;
+  source.addEventListener('screen', (event) => {
+    const view = JSON.parse(event.data);
+    term.lines = view.lines; term.cols = view.cols; term.message = '';
+    if (view.ended) { term.message = 'The session stopped.'; source.close(); term.source = null; }
+    if (currentId() === id) renderTerm(true);
+  });
+  source.addEventListener('error', () => {
+    if (source.readyState !== EventSource.CLOSED) { term.message = 'Reconnecting…'; }
+    else { term.source = null; term.message = 'The live terminal is not available for this session.'; }
+    if (currentId() === id) renderTerm(true);
+  });
+}
+
+function closeTerm() {
+  if (state.term?.source) state.term.source.close();
+  state.term = null;
+}
+
+function renderTerm(keepPosition) {
+  const id = currentId();
+  const holder = $('#term');
+  if (!id || !holder || state.view !== 'terminal') return;
+  const row = state.sessions.get(id);
+  if (row && !row.live) { closeTerm(); holder.replaceChildren(el('div', { class: 'note' }, 'The session is not running.')); return; }
+  if (!state.term || state.term.id !== id) openTerm(id);
+  const term = state.term;
+  const atBottom = holder.scrollHeight - holder.scrollTop - holder.clientHeight < 40;
+  const children = [];
+  if (term?.message) children.push(el('div', { class: 'note' }, term.message,
+    term.source ? null : el('button', { class: 'retry', onclick: () => { closeTerm(); renderTerm(false); } }, 'Retry')));
+  if (!term?.lines) children.push(el('div', { class: 'note' }, 'Connecting…'));
+  else if (!term.lines.length) children.push(el('div', { class: 'note' }, 'Nothing on screen yet. It fills in as the session draws.'));
+  else children.push(el('pre', { class: state.wrap ? 'wrap' : '' }, term.lines.join('\n')));
+  holder.replaceChildren(...children);
+  if (!keepPosition || atBottom) holder.scrollTop = holder.scrollHeight;
 }
 
 function renderChat(keepPosition) {

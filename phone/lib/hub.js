@@ -78,6 +78,7 @@ class Hub {
       Object.assign(tracked, {
         name: String(snap.name || snap.sessionId), provider: String(snap.provider || ''), cwd: String(snap.cwd || ''),
         projectId: snap.projectId ?? null, live: snap.live === true,
+        cols: Number(snap.cols) || 0, rows: Number(snap.rows) || 0,
         lastAt: Math.max(Number(snap.lastAgentAt) || 0, Number(snap.lastUserAt) || 0, tracked.lastAt || 0),
       });
       if (!tracked.live) { tracked.status = 'stopped'; tracked.prompt = null; tracked.draft = null; }
@@ -131,6 +132,14 @@ class Hub {
       request: request ? this.requestSummary(request) : null,
     };
   }
+
+  // The terminal size CliDeck last reported for a session, for the live terminal view.
+  sizeOf(id) {
+    const row = this.sessions.get(id);
+    return row?.cols && row?.rows ? { cols: row.cols, rows: row.rows } : null;
+  }
+
+  isLive(id) { return this.sessions.get(id)?.live === true; }
 
   list() { return [...this.sessions.values()].map(row => this.summary(row)); }
   get(id) { const row = this.sessions.get(id); return row ? this.summary(row) : null; }

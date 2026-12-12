@@ -4,6 +4,7 @@ const { Auth } = require('./lib/auth');
 const { Push } = require('./lib/push');
 const { Hub, snippet } = require('./lib/hub');
 const { PhoneServer } = require('./lib/http');
+const { Screens } = require('./lib/screens');
 
 const REQUIRED = ['getSessions', 'getProjects', 'getTurns', 'submitRequest', 'getRequests', 'releaseRequest', 'sendPrompt', 'writeInput'];
 
@@ -49,6 +50,32 @@ async function activate(api) {
   });
 
   api.onEvent(['status', 'menu', 'turn.user', 'agent.final', 'session.reply'], event => hub.event(event));
+
+  // Live terminal: the plugin keeps its own copy of each session's screen from
+  // the raw output. A CliDeck without the output event leaves the view off.
+  // Output for a session the hub has not listed yet is kept; the next refresh
+  // drops screens of sessions that are not live.
+  let screens = new Screens({
+    sizeOf: id => hub.sizeOf(id),
+    checkSize: async id => {
+      if (typeof api.getSession !== 'function') return null;
+      const snap = await api.getSession(id);
+      return snap ? { cols: snap.cols, rows: snap.rows, pid: snap.pid } : null;
+    },
+    log: message => api.log(message),
+  });
+  try {
+    api.onEvent('output', event => screens.output(event?.sessionId, event?.data));
+    api.onEvent('session.created', event => screens.started(event?.sessionId, event || {}));
+  } catch (error) {
+    api.log(`phone: live terminal is off: ${error.message}`);
+    screens = null;
+  }
+  const syncScreens = () => {
+    if (!screens) return;
+    screens.retain(id => hub.isLive(id));
+    for (const id of screens.entries.keys()) { const size = hub.sizeOf(id); if (size) screens.resize(id, size.cols, size.rows); }
+  };
   // Several lifecycle events can arrive together; one refresh covers them. An
   // event during a refresh queues one more, so a session created after the
   // snapshot was taken is never missed.
@@ -58,6 +85,8 @@ async function activate(api) {
     refreshing = true;
     try {
       do { again = false; await hub.refresh().catch(error => api.log(`phone refresh: ${error.message}`)); } while (again);
+      // Only after the last pass: an earlier pass may predate a session that just started.
+      syncScreens();
     } finally { refreshing = false; }
   };
   api.onEvent(['session.created', 'session.closed', 'config'], () => { refresh(); });
@@ -77,7 +106,7 @@ async function activate(api) {
     const wanted = Number(api.getSetting('port')) || 7843;
     if (server && port === wanted) return;
     if (server) { await server.close(); server = null; }
-    const next = new PhoneServer({ dir: api.dir, hub, auth, push, log: message => api.log(message), requirePairing, allowedHosts });
+    const next = new PhoneServer({ dir: api.dir, hub, auth, push, screens, log: message => api.log(message), requirePairing, allowedHosts });
     try {
       port = await next.listen(wanted);
       server = next; listenError = '';

@@ -8,7 +8,7 @@ const http = require('node:http');
 const { PhoneServer, allowedHost } = require('../phone/lib/http');
 const { tempStore, fakeApi, manualTimers } = require('./helpers');
 
-async function serve({ requirePairing, allowedHosts } = {}) {
+async function serve({ requirePairing, allowedHosts, screens } = {}) {
   const api = fakeApi();
   const { store } = tempStore();
   const auth = new Auth(store);
@@ -16,7 +16,7 @@ async function serve({ requirePairing, allowedHosts } = {}) {
   let server;
   const hub = new Hub(api, { store, timers: manualTimers(), onChange: (kind, data) => server?.broadcast(kind, data) });
   await hub.start();
-  server = new PhoneServer({ dir: join(__dirname, '..', 'phone'), hub, auth, push, requirePairing, allowedHosts });
+  server = new PhoneServer({ dir: join(__dirname, '..', 'phone'), hub, auth, push, screens, requirePairing, allowedHosts });
   const port = await server.listen(0);
   const base = `http://127.0.0.1:${port}`;
   const origin = { Origin: base, 'Content-Type': 'application/json' };
@@ -223,4 +223,87 @@ test('revoking a device logs it out', async t => {
   const out = await ctx.post('/api/logout', {}, headers);
   assert.equal(out.status, 200);
   assert.equal((await fetch(`${ctx.base}/api/me`, { headers: { Cookie: cookie } })).status, 401);
+});
+
+test('live terminal streams one session\'s screen, only to a paired phone, and stops on unpair', async t => {
+  const { Screens } = require('../phone/lib/screens');
+  const screens = new Screens({ sendEvery: 0 });
+  const ctx = await serve({ screens }); t.after(() => ctx.server.close());
+  screens.output('s-claude', 'hello from claude\r\n');
+  const refused = await fetch(`${ctx.base}/api/sessions/s-claude/screen`);
+  assert.equal(refused.status, 401);
+  const { cookie, headers } = await paired(ctx);
+  assert.equal((await fetch(`${ctx.base}/api/sessions/s-dorm/screen`, { headers: { Cookie: cookie } })).status, 409);
+  assert.equal((await fetch(`${ctx.base}/api/sessions/nope/screen`, { headers: { Cookie: cookie } })).status, 404);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const response = await fetch(`${ctx.base}/api/sessions/s-claude/screen`, { headers: { Cookie: cookie }, signal: controller.signal });
+  assert.equal(response.headers.get('content-type'), 'text/event-stream; charset=utf-8');
+  const reader = response.body.getReader();
+  let text = '';
+  const until = async pattern => {
+    while (!pattern.test(text)) {
+      const { value, done } = await reader.read();
+      if (done) return false;
+      text += new TextDecoder().decode(value);
+    }
+    return true;
+  };
+  await until(/event: screen\ndata: .*hello from claude/);
+  assert.equal(ctx.server.viewers, 0, 'a terminal stream does not count as an open page');
+  screens.output('s-claude', 'second line\r\n');
+  await until(/second line/);
+  screens.output('s-open', 'other session\r\n');
+  const logout = await ctx.post('/api/logout', {}, headers);
+  assert.equal(logout.status, 200);
+  assert.equal(await until(/never/), false, 'the stream ends when the phone is unpaired');
+  assert.doesNotMatch(text, /other session/);
+  assert.equal(screens.entries.get('s-claude').watchers.size, 0);
+});
+
+test('without the output event the live terminal answers 404', async t => {
+  const ctx = await serve(); t.after(() => ctx.server.close());
+  const { cookie } = await paired(ctx);
+  const response = await fetch(`${ctx.base}/api/sessions/s-claude/screen`, { headers: { Cookie: cookie } });
+  assert.equal(response.status, 404);
+  assert.match((await response.json()).error, /newer CliDeck/);
+});
+
+test('the terminal stream ends after telling the phone the session stopped', async t => {
+  const { Screens } = require('../phone/lib/screens');
+  const screens = new Screens({ sendEvery: 0 });
+  const ctx = await serve({ screens }); t.after(() => ctx.server.close());
+  const { cookie } = await paired(ctx);
+  const response = await fetch(`${ctx.base}/api/sessions/s-claude/screen`, { headers: { Cookie: cookie } });
+  const reader = response.body.getReader();
+  let text = '';
+  while (!/event: screen/.test(text)) text += new TextDecoder().decode((await reader.read()).value);
+  screens.retain(() => false);
+  for (;;) { const { value, done } = await reader.read(); if (done) break; text += new TextDecoder().decode(value); }
+  assert.match(text, /"ended":true/);
+  assert.equal(ctx.server.screenClients.size, 0);
+});
+
+test('a backed-up terminal stream sends only the newest frame, in order, and nothing after the end', () => {
+  const { EventEmitter } = require('node:events');
+  const { screenWriter } = require('../phone/lib/http');
+  const res = new EventEmitter();
+  const written = []; let full = true, ended = false, finished = 0;
+  res.write = text => { written.push(JSON.parse(text.split('data: ')[1]).lines[0]); return !full; };
+  res.end = () => { ended = true; };
+  const send = screenWriter(res, () => { finished += 1; });
+  send({ lines: ['A'] });
+  send({ lines: ['B'] });
+  send({ lines: ['C'] });
+  assert.deepEqual(written, ['A']);
+  full = false;
+  res.emit('drain');
+  assert.deepEqual(written, ['A', 'C']);
+  send({ lines: ['D'] });
+  send({ ended: true, lines: ['E'] });
+  send({ lines: ['F'] });
+  res.emit('drain');
+  assert.deepEqual(written, ['A', 'C', 'D', 'E']);
+  assert.equal(ended, true);
+  assert.equal(finished, 1);
 });
