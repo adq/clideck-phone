@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Hub } = require('../phone/lib/hub');
+const { Hub, hideNotices } = require('../phone/lib/hub');
 const { tempStore, fakeApi, manualTimers } = require('./helpers');
 
 async function setup(options = {}) {
@@ -301,4 +301,71 @@ test('recovery maps refused and unknown receipts safely and saves before releasi
   assert.equal(get('req-refused1').message, 'Could not resume.');
   assert.equal(get('req-strange1').state, 'uncertain');
   assert.ok(order.indexOf('save') < order.indexOf('release:req-refused1'));
+});
+
+const notice = id => `<task-notification>\n<task-id>${id}</task-id>\n<summary>Background command completed</summary>\n</task-notification>`;
+
+test('hideNotices removes whole-line task notifications and keeps other text as it was', () => {
+  assert.equal(hideNotices(notice('a')), '');
+  assert.equal(hideNotices(`${notice('a')}\r\n${notice('b')}\r\n`), '');
+  assert.equal(hideNotices(`please check X\n${notice('a')}`), 'please check X');
+  assert.equal(hideNotices(`<task-notification>a</task-notification> check X\n<task-notification>b</task-notification>`),
+    '<task-notification>a</task-notification> check X');
+  assert.equal(hideNotices('what is a <task-notification> tag?  '), 'what is a <task-notification> tag?  ');
+  assert.equal(hideNotices('  spaced prompt\n'), '  spaced prompt\n');
+  assert.equal(hideNotices(`${notice('a')}\n    indented code\n`), '    indented code');
+  assert.equal(hideNotices(`${notice('a')}\n   \n`), '');
+});
+
+test('chat history hides task notifications and keeps the visible turn count', async () => {
+  const { hub, api } = await setup();
+  api.turns['s-claude'] = [
+    { role: 'user', text: 'run it' }, { role: 'agent', text: 'started' },
+    { role: 'user', text: notice('a') }, { role: 'agent', text: 'it finished' },
+    { role: 'user', text: `and now this\n${notice('b')}` },
+  ];
+  assert.deepEqual(await hub.getTurns('s-claude', 20), [
+    { role: 'user', text: 'run it' }, { role: 'agent', text: 'started' }, { role: 'agent', text: 'it finished' },
+    { role: 'user', text: 'and now this' },
+  ]);
+  api.turns['s-claude'].push({ role: 'agent', text: 'ok' }, { role: 'user', text: notice('c') });
+  assert.deepEqual(await hub.getTurns('s-claude', 1), [{ role: 'agent', text: 'ok' }]);
+});
+
+test('history hides notifications CliDeck joined to typed text, and a cut-off notification at the start', async () => {
+  const { hub, api } = await setup();
+  api.turns['s-claude'] = [
+    { role: 'user', text: `${notice('a').slice(25)}\nfirst question` }, { role: 'agent', text: 'one' },
+    { role: 'user', text: `typed text\n${notice('b')}\n${notice('c')}` }, { role: 'agent', text: 'two' },
+    { role: 'user', text: `${notice('d')}\nnext question` },
+  ];
+  assert.deepEqual(await hub.getTurns('s-claude', 20), [
+    { role: 'user', text: 'first question' }, { role: 'agent', text: 'one' },
+    { role: 'user', text: 'typed text' }, { role: 'agent', text: 'two' }, { role: 'user', text: 'next question' },
+  ]);
+  api.turns['s-claude'] = [{ role: 'user', text: notice('e').slice(30) }, { role: 'agent', text: 'three' }];
+  assert.deepEqual(await hub.getTurns('s-claude', 20), [{ role: 'agent', text: 'three' }]);
+});
+
+test('task notification filtering applies only to Claude Code sessions', async () => {
+  const { hub, api, changes } = await setup();
+  api.turns['s-open'] = [{ role: 'user', text: notice('a') }];
+  assert.deepEqual(await hub.getTurns('s-open', 5), [{ role: 'user', text: notice('a') }]);
+  hub.event({ type: 'turn.user', sessionId: 's-open', text: notice('b'), at: 5 });
+  assert.equal(changes.find(([kind]) => kind === 'turn')[1].text, notice('b'));
+});
+
+test('a live task notification is not shown as a user turn', async () => {
+  const { hub, changes } = await setup();
+  const before = changes.length;
+  hub.event({ type: 'turn.user', sessionId: 's-claude', text: notice('a'), at: 5 });
+  assert.equal(changes.length, before);
+  assert.deepEqual(hub.get('s-claude').last, { role: 'agent', text: 'hello there' });
+  hub.event({ type: 'turn.user', sessionId: 's-claude', text: `look\n${notice('b')}`, at: 6 });
+  assert.deepEqual(changes.find(([kind]) => kind === 'turn')[1], { sessionId: 's-claude', role: 'user', text: 'look' });
+});
+
+test('the session list preview skips a trailing task notification', async () => {
+  const { hub } = await setup({ api: { turns: { 's-claude': [{ role: 'agent', text: 'done it' }, { role: 'user', text: notice('a') }, { role: 'user', text: notice('b') }] } } });
+  assert.deepEqual(hub.get('s-claude').last, { role: 'agent', text: 'done it' });
 });

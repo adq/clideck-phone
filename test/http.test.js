@@ -70,7 +70,8 @@ test('turns, prompt and choose work end to end', async t => {
   const { headers, cookie } = await paired(ctx);
   const turns = await (await fetch(`${ctx.base}/api/sessions/s-claude/turns?count=5`, { headers: { Cookie: cookie } })).json();
   assert.equal(turns.turns.length, 2);
-  assert.deepEqual(ctx.api.calls.findLast(([name]) => name === 'getTurns').slice(2), [5, 64000]);
+  // Claude sessions read 6 extra turns to make up for hidden task notifications.
+  assert.deepEqual(ctx.api.calls.findLast(([name]) => name === 'getTurns').slice(2), [11, 64000]);
 
   const sent = await ctx.post('/api/sessions/s-claude/prompt', { requestId: 'req-http0001', text: 'status?' }, headers);
   assert.equal(sent.status, 200);

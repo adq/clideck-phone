@@ -18,6 +18,21 @@ const snippet = (text, max = 280) => {
 // Prompts are pasted into a terminal: drop control characters (escape sequences
 // could end the paste early and act as keystrokes), keeping newlines and tabs.
 const cleanPrompt = text => String(text).replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+// Claude Code submits background-task completions as prompts made of
+// <task-notification> blocks, and CliDeck records them as user turns.
+// Hide each block that fills whole lines; text typed around it stays as typed.
+const TASK_NOTICE = /^[ \t]*<task-notification>(?:(?!<\/?task-notification>)[\s\S])*<\/task-notification>[ \t]*(?:\r?\n|$)/gm;
+const hideNotices = text => {
+  const value = String(text || '');
+  const hidden = value.replace(TASK_NOTICE, '');
+  if (hidden === value) return value;
+  return hidden.trim() ? hidden.replace(/^(?:[ \t]*\r?\n)+/, '').replace(/(?:\r?\n[ \t]*)+$/, '') : '';
+};
+// A bounded read keeps the newest text, so the oldest turn can start partway
+// through a notification. Drop that leading fragment.
+const NOTICE_TAIL = /^(?:(?!<task-notification>)[\s\S])*?<\/task-notification>[ \t]*(?:\r?\n|$)/;
+// Turns hidden this way still count against CliDeck's turn limit; read a few extra.
+const HIDDEN_TURN_ALLOWANCE = 6;
 const notSubmitted = message => /^Session is unavailable|^Prompt was not accepted|^Prompt is invalid/.test(message);
 
 // Tracks every CliDeck session and the phone's own prompt requests, answers
@@ -123,7 +138,20 @@ class Hub {
   async getTurns(id, count) {
     if (!this.sessions.has(id)) throw Error('Session no longer exists.');
     const bounded = this.api.capabilities?.boundedTurns === true;
-    return bounded ? this.api.getTurns(id, count, 64000) : this.api.getTurns(id, count);
+    if (this.sessions.get(id).provider !== 'claude-code') {
+      return bounded ? this.api.getTurns(id, count, 64000) : this.api.getTurns(id, count);
+    }
+    const limit = Math.max(1, Math.floor(Number(count) || 20));
+    const wanted = limit + HIDDEN_TURN_ALLOWANCE;
+    const raw = await (bounded ? this.api.getTurns(id, wanted, 64000) : this.api.getTurns(id, wanted));
+    const turns = [];
+    for (const [index, turn] of (Array.isArray(raw) ? raw : []).entries()) {
+      if (turn?.role !== 'user') { turns.push(turn); continue; }
+      const whole = index === 0 && bounded ? String(turn.text || '').replace(NOTICE_TAIL, '') : turn.text;
+      const text = whole === turn.text ? hideNotices(turn.text) : (whole.trim() ? hideNotices(whole) : '');
+      if (text) turns.push(text === turn.text ? turn : { ...turn, text });
+    }
+    return turns.slice(-limit);
   }
 
   // ---- core events --------------------------------------------------------
@@ -153,8 +181,10 @@ class Hub {
         }
       }
     } else if (event.type === 'turn.user') {
-      tracked.last = { role: 'user', text: snippet(event.text) }; tracked.lastAt = Number(event.at) || this.now();
-      this.onChange('turn', { sessionId: tracked.id, role: 'user', text: String(event.text || '') });
+      const text = tracked.provider === 'claude-code' ? hideNotices(event.text) : String(event.text || '');
+      if (!text && tracked.provider === 'claude-code') return;
+      tracked.last = { role: 'user', text: snippet(text) }; tracked.lastAt = Number(event.at) || this.now();
+      this.onChange('turn', { sessionId: tracked.id, role: 'user', text });
     } else if (event.type === 'agent.final') {
       tracked.last = { role: 'agent', text: snippet(event.text) }; tracked.lastAt = Number(event.at) || this.now();
       tracked.draft = null;
@@ -385,4 +415,4 @@ class Hub {
   }
 }
 
-module.exports = { Hub, RECEIPT_PROVIDERS, PROMPT_PROVIDERS, snippet };
+module.exports = { Hub, RECEIPT_PROVIDERS, PROMPT_PROVIDERS, snippet, hideNotices };
