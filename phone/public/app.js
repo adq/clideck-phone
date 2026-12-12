@@ -384,9 +384,9 @@ async function sendPrompt(id, textarea, button) {
     }
     renderSessionDock();
   } catch (error) {
-    // Only a refusal from the plugin itself (4xx) means nothing was accepted. A
-    // network failure or a proxy error (5xx) may have delivered it, so keep the ID.
-    if (error.status >= 400 && error.status < 500) { saveDraft(row.id, { text }); toast(error.message); button.textContent = 'Send'; }
+    // Only the plugin's explicit refusal (409) means nothing was accepted. Any
+    // other failure may have delivered it, so the ID is kept for the retry.
+    if (error.status === 409) { saveDraft(row.id, { text }); toast(error.message); button.textContent = 'Send'; }
     else { toast('Could not confirm the computer got it. Press Retry; it will not send twice.'); button.textContent = 'Retry'; }
   } finally { button.disabled = false; }
 }

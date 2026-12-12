@@ -88,3 +88,9 @@ test('endpoint allowlist covers the main push services', () => {
   assert.ok(!validEndpoint('https://fcm.googleapis.com:8443/x'));
   assert.ok(!validEndpoint('https://127.0.0.1/x'));
 });
+
+test('stored subscriptions the allowlist refuses are dropped on load', () => {
+  const { store } = tempStore({ subscriptions: [{ endpoint: 'https://web.push.apple.com/x', deviceId: 'd' }, { endpoint: 'https://fcm.googleapis.com/fcm/send/y', deviceId: 'd' }] });
+  const push = new Push(store);
+  assert.deepEqual(push.subscriptions.map(row => row.endpoint), ['https://fcm.googleapis.com/fcm/send/y']);
+});

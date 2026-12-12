@@ -55,6 +55,8 @@ class Push {
     this.store = store; this.now = now; this.send = send; this.log = log; this.subject = subject;
     if (!store.value.vapid?.privateKey) { store.value.vapid = makeVapid(); store.save(); }
     if (!Array.isArray(store.value.subscriptions)) store.value.subscriptions = [];
+    const allowed = store.value.subscriptions.filter(row => validEndpoint(row?.endpoint));
+    if (allowed.length !== store.value.subscriptions.length) { store.value.subscriptions = allowed; store.save(); }
     this.publicKey = publicKeyOf(store.value.vapid.privateKey);
     this.items = [];          // recent notifications: { id, title, body, url, tag, at }
     this.delivered = new Map(); // deviceId -> Set of item ids already shown

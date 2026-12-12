@@ -135,7 +135,7 @@ class Hub {
     if (!tracked) return;
     if (event.type === 'status') {
       if (event.state === 'working' || event.state === 'idle') tracked.status = event.state;
-      if (event.state === 'working') tracked.lastAt = this.now();
+      if (event.state === 'working') { tracked.lastAt = this.now(); tracked.answeredKey = null; }
     } else if (event.type === 'menu') {
       const choices = Array.isArray(event.choices) ? event.choices
         .filter(choice => choice && /^\d{1,2}$/.test(String(choice.value)))
@@ -204,6 +204,10 @@ class Hub {
     try {
       await this.api.writeInput(sessionId, choice.value);
     } catch (error) {
+      if (!tracked.prompt && tracked.answeredKey === prompt.key) {
+        tracked.prompt = prompt; tracked.answeredKey = null;
+        this.onChange('session', this.summary(tracked));
+      }
       return { ok: false, code: 'failed', message: `Could not type the answer: ${error.message}` };
     }
     return { ok: true, message: `Answered: ${choice.label}` };
@@ -218,6 +222,8 @@ class Hub {
 
   setRequest(row, patch) {
     Object.assign(row, patch);
+    const seen = this.seenIds.find(value => value.id === row.id);
+    if (seen && (row.state === 'failed' || row.state === 'done')) { seen.state = row.state; seen.message = String(row.message || '').slice(0, 300); }
     this.save();
     this.onChange('request', this.requestSummary(row));
     const tracked = this.sessions.get(row.sessionId);
@@ -249,7 +255,9 @@ class Hub {
     const seen = this.seenIds.find(row => row.id === requestId);
     if (seen) {
       if (seen.fingerprint !== fingerprint) throw Error('Request ID already used for a different prompt.');
-      return { id: requestId, sessionId, text: snippet(text, 200), state: 'done', message: 'Already sent earlier. It was not sent again.', at: seen.at, clearable: false };
+      const failed = seen.state === 'failed';
+      return { id: requestId, sessionId, text: snippet(text, 200), state: failed ? 'failed' : 'done',
+        message: failed ? seen.message || 'It was not sent.' : 'Already sent earlier. It was not sent again.', at: seen.at, clearable: false };
     }
     const tracked = this.sessions.get(sessionId);
     if (!tracked) throw Error('Session no longer exists.');
@@ -339,31 +347,41 @@ class Hub {
 
   // After a plugin restart, match stored requests with CliDeck's receipts.
   async recoverRequests() {
-    let receipts = [];
-    try { receipts = await this.api.getRequests(); } catch {}
+    let receipts = [], known = true;
+    try { receipts = await this.api.getRequests(); } catch { known = false; }
+    const release = [];
     for (const row of this.requests) {
       const receipt = receipts.find(value => value.id === row.id);
       if (row.state === 'sending') {
         row.state = 'uncertain'; row.message = 'The plugin restarted while sending. Check the session at the desk; it will not be resent.';
+      } else if (!known) {
+        // CliDeck's ledger could not be read: decide nothing that depends on it.
+        continue;
       } else if (row.mode === 'receipt' && row.state !== 'done' && row.state !== 'failed') {
         if (receipt?.state === 'uncertain') { row.state = 'uncertain'; row.message = receipt.message; }
         else if (receipt?.state === 'complete') {
-          row.state = 'done'; row.message = receipt.answer ? '' : receipt.message || '';
-          this.api.releaseRequest(row.id).catch(() => {});
+          const refused = receipt.resultState === 'error';
+          row.state = refused ? 'failed' : 'done';
+          row.message = refused ? receipt.message || 'The prompt was not sent.' : receipt.answer ? '' : receipt.message || '';
+          release.push(row.id);
         } else if (receipt && ['sent', 'working'].includes(receipt.state)) {
           // Delivered and still running: the reply events will finish it.
           row.state = receipt.state;
-        } else if (receipt) {
-          // Not delivered yet. Retrying with the same ID is safe.
+        } else if (receipt && ['pending', 'delivering'].includes(receipt.state)) {
+          // Not delivered yet, or being delivered now. Retrying with the same ID is safe.
           row.state = 'queued'; row.nextAt = this.now();
+        } else if (receipt) {
+          row.state = 'uncertain'; row.message = 'CliDeck reports an unexpected state for this prompt. Check the session at the desk.';
         } else if (row.state === 'uncertain') { row.state = 'done'; row.message = 'Cleared at the desk. It was not resent.'; }
         else if (row.state !== 'queued') { row.state = 'done'; row.message = 'The plugin restarted before the reply was captured. Check the session; it was not resent.'; }
       }
     }
     for (const receipt of receipts) {
-      if (!this.requests.some(row => row.id === receipt.id) && receipt.state !== 'uncertain') this.api.releaseRequest(receipt.id).catch(() => {});
+      if (!this.requests.some(row => row.id === receipt.id) && receipt.state !== 'uncertain') release.push(receipt.id);
     }
+    // Save first: a released receipt is gone from CliDeck, so the stored state must already reflect it.
     this.save();
+    for (const id of release) this.api.releaseRequest(id).catch(() => {});
   }
 }
 

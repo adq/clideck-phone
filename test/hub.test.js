@@ -246,3 +246,59 @@ test('restart recovery follows CliDeck receipts for every receipt-backed state',
   assert.equal(state('req-q-pend'), 'queued');
   assert.equal(state('req-q-none'), 'queued');
 });
+
+test('if typing the answer fails, the prompt comes back', async () => {
+  const { hub, api } = await setup();
+  api.writeInput = async () => { throw Error('pty closed'); };
+  hub.event(menu('s-claude'));
+  const id = hub.get('s-claude').prompt.id;
+  const result = await hub.choose('s-claude', id, '1');
+  assert.equal(result.code, 'failed');
+  assert.equal(hub.get('s-claude').prompt.id, id);
+});
+
+test('a status of working clears the answered-menu guard', async () => {
+  const { hub } = await setup();
+  hub.event(menu('s-claude'));
+  await hub.choose('s-claude', hub.get('s-claude').prompt.id, '1');
+  hub.event({ type: 'status', sessionId: 's-claude', state: 'working' });
+  hub.event(menu('s-claude'));
+  assert.ok(hub.get('s-claude').prompt, 'the same question asked again is a new prompt');
+});
+
+test('a retry of a pruned failed request reports the failure', async () => {
+  const { hub, api, timers, store } = await setup();
+  api.submitResults.push({ state: 'error', message: 'No saved conversation to resume.' });
+  hub.submit('s-claude', 'req-fail0001', 'hello');
+  await timers.flush();
+  store.value.requests = [];
+  const again = hub.submit('s-claude', 'req-fail0001', 'hello');
+  assert.equal(again.state, 'failed');
+  assert.match(again.message, /No saved conversation/);
+});
+
+test('recovery keeps receipt-backed states when the ledger cannot be read', async () => {
+  const api = fakeApi({ api: { getRequests: async () => { throw Error('store broken'); } } });
+  const { store } = tempStore({ requests: [{ id: 'req-unc00001', sessionId: 's-claude', text: 'x', mode: 'receipt', state: 'uncertain', message: 'm', at: 1, nextAt: 1 }] });
+  const hub = new Hub(api, { store, timers: manualTimers() });
+  await hub.recoverRequests();
+  assert.equal(store.value.requests[0].state, 'uncertain');
+});
+
+test('recovery maps refused and unknown receipts safely and saves before releasing', async () => {
+  const row = (id, state) => ({ id, sessionId: 's-claude', text: id, mode: 'receipt', state, message: '', at: 1, nextAt: 1 });
+  const api = fakeApi();
+  api.receipts = [{ id: 'req-refused1', state: 'complete', resultState: 'error', message: 'Could not resume.' }, { id: 'req-strange1', state: 'mystery', message: '' }];
+  const { store } = tempStore({ requests: [row('req-refused1', 'queued'), row('req-strange1', 'queued')] });
+  const order = [];
+  const save = store.save.bind(store);
+  store.save = () => { order.push('save'); save(); };
+  api.releaseRequest = async id => { order.push(`release:${id}`); return true; };
+  const hub = new Hub(api, { store, timers: manualTimers() });
+  await hub.recoverRequests();
+  const get = id => store.value.requests.find(value => value.id === id);
+  assert.equal(get('req-refused1').state, 'failed');
+  assert.equal(get('req-refused1').message, 'Could not resume.');
+  assert.equal(get('req-strange1').state, 'uncertain');
+  assert.ok(order.indexOf('save') < order.indexOf('release:req-refused1'));
+});
