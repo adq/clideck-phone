@@ -281,7 +281,7 @@ function renderTabs() {
     el('button', { class: terminal ? 'on' : '', 'aria-pressed': String(terminal), onclick: () => setView('terminal') }, 'Terminal'),
     terminal ? el('button', { class: `wrap${state.wrap ? ' on' : ''}`, 'aria-pressed': String(state.wrap), onclick: () => {
       state.wrap = !state.wrap; store('wrap', state.wrap ? '1' : '0'); renderTabs(); renderTerm(true);
-    } }, 'Wrap') : null);
+    } }, 'Wrap') : '');
   $('#chat').hidden = terminal;
   $('#term').hidden = !terminal;
 }
