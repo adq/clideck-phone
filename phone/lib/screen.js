@@ -2,6 +2,9 @@
 // core files; keep this in step when core's version changes. Changed here:
 // scroll() is limited to one screen, and an escape sequence longer than 256
 // characters is dropped, so hostile output cannot stall the plugin or grow memory.
+// Escape codes with intermediate characters, such as ESC ( B or ESC % G, are
+// skipped whole instead of printing their last character, and a control
+// character inside an unfinished escape code is handled as usual.
 const { isRegionalIndicator, wcwidth } = require('./wcwidth');
 
 const DEFAULT_HISTORY_LINES = 2000;
@@ -223,6 +226,9 @@ class Screen {
         continue;
       }
 
+      // A control character cuts an unfinished escape code short and is handled as usual.
+      if ((this.state === 'escape' || this.state === 'intermediate') && character < ' ') this.state = 'normal';
+
       if (this.state === 'escape') {
         if (character === '[') {
           this.state = 'csi';
@@ -234,7 +240,13 @@ class Screen {
           this.oscEscape = false;
           continue;
         }
-        this.state = 'normal';
+        // Intermediate characters (space to slash) come before the final one.
+        this.state = character >= ' ' && character <= '/' ? 'intermediate' : 'normal';
+        continue;
+      }
+
+      if (this.state === 'intermediate') {
+        if (character > '/') this.state = 'normal';
         continue;
       }
 

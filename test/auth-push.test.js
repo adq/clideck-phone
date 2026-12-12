@@ -118,3 +118,45 @@ test('stored subscriptions the allowlist refuses are dropped on load', () => {
   const push = new Push(store);
   assert.deepEqual(push.subscriptions.map(row => row.endpoint), ['https://fcm.googleapis.com/fcm/send/y']);
 });
+
+test('a phone seen after an hour has its last-seen time updated, and revoking an unknown phone does nothing', () => {
+  const { store } = tempStore();
+  let now = 1_000_000;
+  const auth = new Auth(store, { now: () => now });
+  const { code } = auth.createCode();
+  const { device, token } = auth.pair(code, 'Phone');
+  const cookie = `clideck_phone=${token}`;
+  assert.equal(auth.identify(cookie)?.id, device.id);
+  now += 61 * 60 * 1000;
+  assert.equal(auth.identify(cookie).lastSeenAt, now);
+  const reopened = JSON.parse(require('node:fs').readFileSync(store.path, 'utf8'));
+  assert.equal(reopened.devices[0].lastSeenAt, now, 'the new time is saved');
+  assert.equal(auth.identify('clideck_phone=wrong'), null);
+  assert.equal(auth.revoke('nobody'), false);
+  assert.equal(auth.revoke(device.id), true);
+  assert.equal(auth.identify(cookie), null);
+});
+
+test('a push service error or failure is logged and counts as not delivered', async () => {
+  const { store } = tempStore();
+  const logs = [];
+  let answer = async () => 500;
+  const push = new Push(store, { send: (...args) => answer(...args), log: line => logs.push(line) });
+  push.subscribe('d1', { endpoint: 'https://fcm.googleapis.com/fcm/send/a' });
+  assert.equal(await push.notify({ title: 'T' }), 0);
+  assert.match(logs.at(-1), /answered 500/);
+  answer = async () => { throw Error('network down'); };
+  assert.equal(await push.notify({ title: 'T' }), 0);
+  assert.match(logs.at(-1), /push failed: network down/);
+  assert.equal(push.subscriptions.length, 1, 'the subscription is kept for next time');
+});
+
+test('a phone can only remove its own subscription', () => {
+  const { store } = tempStore();
+  const push = new Push(store, { send: async () => 201 });
+  push.subscribe('d1', { endpoint: 'https://fcm.googleapis.com/fcm/send/a' });
+  push.unsubscribe('d2', 'https://fcm.googleapis.com/fcm/send/a');
+  assert.equal(push.subscriptions.length, 1);
+  push.unsubscribe('d1', 'https://fcm.googleapis.com/fcm/send/a');
+  assert.equal(push.subscriptions.length, 0);
+});

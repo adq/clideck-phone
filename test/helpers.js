@@ -3,8 +3,13 @@ const os = require('node:os');
 const { join } = require('node:path');
 const { JsonStore } = require('../phone/lib/store');
 
+// Every temporary folder is removed when the test process ends.
+const made = [];
+process.on('exit', () => { for (const dir of made) fs.rmSync(dir, { recursive: true, force: true }); });
+
 function tempStore(seed = {}) {
   const dir = fs.mkdtempSync(join(os.tmpdir(), 'phone-test-'));
+  made.push(dir);
   const store = new JsonStore(dir, 'phone.json', () => ({ version: 1, devices: [], subscriptions: [], requests: [], ...seed }));
   return { dir, store };
 }
