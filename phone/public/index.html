@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#14161a">
+<title>CliDeck</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header id="bar">
+  <button id="back" class="icon" aria-label="Back" hidden>&#8249;</button>
+  <div id="title"><span id="title-text">CliDeck</span><span id="subtitle"></span></div>
+  <span id="conn" class="conn" title="Connection"></span>
+  <button id="menu-button" class="icon" aria-label="Menu" aria-haspopup="true">&#8942;</button>
+</header>
+<div id="menu" class="menu" hidden>
+  <button id="push-toggle">Turn on notifications</button>
+  <button id="unpair">Unpair this phone</button>
+</div>
+<main id="view"></main>
+<div id="toast" role="status" hidden></div>
+<noscript>This page needs JavaScript.</noscript>
+</body>
+</html>

@@ -1,0 +1,340 @@
+const { randomUUID } = require('node:crypto');
+
+// Providers whose prompts go through submitRequest (native receipts, reply ownership).
+// Every other agent with ask support goes through sendPrompt.
+const RECEIPT_PROVIDERS = new Set(['claude-code', 'codex']);
+const PROMPT_PROVIDERS = new Set(['claude-code', 'codex', 'opencode', 'gemini', 'pi', 'antigravity']);
+const PROVIDER_NAMES = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', gemini: 'Gemini', pi: 'Pi', antigravity: 'Antigravity', shell: 'Shell' };
+const RETRY_MS = 5000;
+const QUEUE_LIMIT_MS = 10 * 60 * 1000;
+const MAX_TEXT = 16000;
+const MAX_REQUESTS = 200;
+
+const snippet = (text, max = 280) => {
+  const value = String(text || '').replace(/\s+/g, ' ').trim();
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+};
+const notSubmitted = message => /^Session is unavailable|^Prompt was not accepted|^Prompt is invalid/.test(message);
+
+// Tracks every CliDeck session and the phone's own prompt requests, answers
+// approval prompts, and reports every change through onChange(kind, data).
+class Hub {
+  constructor(api, { store, onChange = () => {}, onAttention = () => {}, now = Date.now, timers = { setTimeout, clearTimeout } }) {
+    this.api = api; this.store = store; this.onChange = onChange; this.onAttention = onAttention;
+    this.now = now; this.timers = timers;
+    this.sessions = new Map(); // id -> tracked session
+    this.projects = [];
+    this.closed = false;
+    this.timer = null;
+    this.working = false;
+    if (!Array.isArray(store.value.requests)) store.value.requests = [];
+  }
+
+  get requests() { return this.store.value.requests; }
+
+  async start() {
+    await this.refresh();
+    await this.recoverRequests();
+    await this.seedLastMessages();
+    this.schedule(0);
+  }
+
+  close() {
+    this.closed = true;
+    this.timers.clearTimeout(this.timer);
+  }
+
+  // ---- sessions -----------------------------------------------------------
+
+  async refresh() {
+    const [snapshots, projects] = await Promise.all([this.api.getSessions(), this.api.getProjects()]);
+    this.projects = Array.isArray(projects) ? projects : [];
+    const seen = new Set();
+    for (const snap of snapshots) {
+      seen.add(snap.sessionId);
+      const existing = this.sessions.get(snap.sessionId);
+      const tracked = existing || { id: snap.sessionId, status: 'unknown', prompt: null, last: null, draft: null };
+      Object.assign(tracked, {
+        name: String(snap.name || snap.sessionId), provider: String(snap.provider || ''), cwd: String(snap.cwd || ''),
+        projectId: snap.projectId ?? null, live: snap.live === true,
+        lastAt: Math.max(Number(snap.lastAgentAt) || 0, Number(snap.lastUserAt) || 0, tracked.lastAt || 0),
+      });
+      if (!tracked.live) { tracked.status = 'stopped'; tracked.prompt = null; tracked.draft = null; }
+      else if (tracked.status === 'stopped') tracked.status = 'unknown';
+      this.sessions.set(tracked.id, tracked);
+      this.onChange('session', this.summary(tracked));
+    }
+    for (const id of [...this.sessions.keys()]) if (!seen.has(id)) {
+      this.sessions.delete(id);
+      this.onChange('removed', { id });
+    }
+  }
+
+  async seedLastMessages() {
+    const list = [...this.sessions.values()].filter(row => !row.last).slice(0, 100);
+    for (const tracked of list) {
+      if (this.closed) return;
+      try {
+        const turns = await this.getTurns(tracked.id, 1);
+        const turn = turns[turns.length - 1];
+        if (turn && !tracked.last) { tracked.last = { role: turn.role, text: snippet(turn.text) }; this.onChange('session', this.summary(tracked)); }
+      } catch {}
+    }
+  }
+
+  projectName(tracked) {
+    const project = this.projects.find(row => row && row.id === tracked.projectId);
+    if (project?.name) return String(project.name);
+    return tracked.cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'No project';
+  }
+
+  approvalsAllowed(tracked) {
+    if (tracked.provider === 'claude-code') return true;
+    if (tracked.provider === 'opencode') return this.api.getSetting('opencode-approvals') === true;
+    return false;
+  }
+
+  summary(tracked) {
+    const request = [...this.requests].reverse().find(row => row.sessionId === tracked.id);
+    return {
+      id: tracked.id, name: tracked.name, provider: tracked.provider,
+      agent: PROVIDER_NAMES[tracked.provider] || tracked.provider,
+      project: { id: tracked.projectId, name: this.projectName(tracked) },
+      live: tracked.live,
+      status: tracked.prompt ? 'needs-you' : tracked.status,
+      prompt: tracked.prompt && { id: tracked.prompt.id, context: tracked.prompt.context, choices: tracked.prompt.choices,
+        answerable: this.approvalsAllowed(tracked) },
+      last: tracked.last, lastAt: tracked.lastAt || 0,
+      draft: tracked.draft,
+      canPrompt: PROMPT_PROVIDERS.has(tracked.provider) && (tracked.live || RECEIPT_PROVIDERS.has(tracked.provider)),
+      request: request ? this.requestSummary(request) : null,
+    };
+  }
+
+  list() { return [...this.sessions.values()].map(row => this.summary(row)); }
+  get(id) { const row = this.sessions.get(id); return row ? this.summary(row) : null; }
+
+  async getTurns(id, count) {
+    if (!this.sessions.has(id)) throw Error('Session no longer exists.');
+    const bounded = this.api.capabilities?.boundedTurns === true;
+    return bounded ? this.api.getTurns(id, count, 64000) : this.api.getTurns(id, count);
+  }
+
+  // ---- core events --------------------------------------------------------
+
+  event(event) {
+    if (this.closed || !event || typeof event !== 'object') return;
+    const tracked = this.sessions.get(event.sessionId);
+    if (event.type === 'session.reply') return this.replyEvent(event, tracked);
+    if (!tracked) return;
+    if (event.type === 'status') {
+      if (event.state === 'working' || event.state === 'idle') tracked.status = event.state;
+      if (event.state === 'working') tracked.lastAt = this.now();
+    } else if (event.type === 'menu') {
+      const choices = Array.isArray(event.choices) ? event.choices
+        .filter(choice => choice && /^\d{1,2}$/.test(String(choice.value)))
+        .map(choice => ({ value: String(choice.value), label: snippet(choice.label, 200) })) : [];
+      if (!choices.length) tracked.prompt = null;
+      else {
+        const context = String(event.context || '').slice(0, 2000);
+        const key = JSON.stringify([context, choices]);
+        if (tracked.prompt?.key !== key) {
+          tracked.prompt = { id: randomUUID(), key, context, choices, at: this.now() };
+          this.onAttention('prompt', this.summary(tracked));
+        }
+      }
+    } else if (event.type === 'turn.user') {
+      tracked.last = { role: 'user', text: snippet(event.text) }; tracked.lastAt = Number(event.at) || this.now();
+      this.onChange('turn', { sessionId: tracked.id, role: 'user', text: String(event.text || '') });
+    } else if (event.type === 'agent.final') {
+      tracked.last = { role: 'agent', text: snippet(event.text) }; tracked.lastAt = Number(event.at) || this.now();
+      tracked.draft = null;
+      this.onChange('turn', { sessionId: tracked.id, role: 'agent', text: String(event.text || '') });
+      this.onAttention('reply', this.summary(tracked));
+    } else return;
+    this.onChange('session', this.summary(tracked));
+  }
+
+  replyEvent(event, tracked) {
+    if (event.origin !== `plugin:${this.api.id}`) return;
+    const row = this.requests.find(value => value.id === event.requestId && value.sessionId === event.sessionId);
+    if (!row) return;
+    const phase = event.phase;
+    if (phase === 'turn.started') this.setRequest(row, { state: 'working', message: '' });
+    else if (phase === 'agent.update' && tracked) {
+      tracked.draft = { requestId: row.id, text: String(event.text || '').slice(-8000) };
+      this.onChange('draft', { sessionId: tracked.id, requestId: row.id, text: tracked.draft.text });
+    } else if (phase === 'agent.final' || phase === 'turn.ended' || phase === 'request.acknowledged') {
+      if (tracked) tracked.draft = null;
+      const message = phase === 'turn.ended' ? String(event.reason || 'The turn ended without a reply.')
+        : phase === 'request.acknowledged' ? 'Cleared at the desk. It was not resent.' : '';
+      this.setRequest(row, { state: 'done', message });
+      this.api.releaseRequest(row.id).catch(() => {});
+      if (tracked) this.onChange('session', this.summary(tracked));
+    }
+  }
+
+  // ---- approval prompts ---------------------------------------------------
+
+  // Types the chosen number only if the same prompt is still showing.
+  async choose(sessionId, promptId, value) {
+    const tracked = this.sessions.get(sessionId);
+    if (!tracked) return { ok: false, code: 'gone', message: 'Session no longer exists.' };
+    const prompt = tracked.prompt;
+    if (!prompt || prompt.id !== promptId) {
+      return { ok: false, code: 'changed', message: prompt ? 'The prompt changed. Check the new one.' : 'That prompt is no longer showing. It may have been answered at the desk.', session: this.summary(tracked) };
+    }
+    if (!this.approvalsAllowed(tracked)) return { ok: false, code: 'desk', message: 'Answer this prompt at the desk.' };
+    const choice = prompt.choices.find(row => row.value === String(value));
+    if (!choice) return { ok: false, code: 'invalid', message: 'That choice is not on the prompt.' };
+    if (!tracked.live) return { ok: false, code: 'gone', message: 'The session is not running.' };
+    // Clear first so a second tap, or a duplicate request, cannot type again.
+    tracked.prompt = null;
+    this.onChange('session', this.summary(tracked));
+    try {
+      await this.api.writeInput(sessionId, choice.value);
+    } catch (error) {
+      return { ok: false, code: 'failed', message: `Could not type the answer: ${error.message}` };
+    }
+    return { ok: true, message: `Answered: ${choice.label}` };
+  }
+
+  // ---- prompts from the phone ---------------------------------------------
+
+  requestSummary(row) {
+    return { id: row.id, sessionId: row.sessionId, text: snippet(row.text, 200), state: row.state, message: row.message, at: row.at,
+      clearable: row.state === 'uncertain' && row.mode === 'prompt' };
+  }
+
+  setRequest(row, patch) {
+    Object.assign(row, patch);
+    this.save();
+    this.onChange('request', this.requestSummary(row));
+    const tracked = this.sessions.get(row.sessionId);
+    if (tracked) this.onChange('session', this.summary(tracked));
+  }
+
+  save() {
+    // Keep active requests and the newest finished ones.
+    const active = this.requests.filter(row => row.state !== 'done' && row.state !== 'failed');
+    const finished = this.requests.filter(row => row.state === 'done' || row.state === 'failed').slice(-50);
+    this.store.value.requests = this.requests.filter(row => active.includes(row) || finished.includes(row));
+    this.store.save();
+  }
+
+  // Accepts a prompt from the phone. The same requestId always maps to the same
+  // request, so a phone retry never sends twice.
+  submit(sessionId, requestId, text) {
+    if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{8,100}$/.test(requestId)) throw Error('Invalid request ID.');
+    if (typeof text !== 'string' || !text.trim() || text.length > MAX_TEXT) throw Error(`Write 1 to ${MAX_TEXT} characters.`);
+    const existing = this.requests.find(row => row.id === requestId);
+    if (existing) {
+      if (existing.sessionId !== sessionId || existing.text !== text) throw Error('Request ID already used for a different prompt.');
+      return this.requestSummary(existing);
+    }
+    const tracked = this.sessions.get(sessionId);
+    if (!tracked) throw Error('Session no longer exists.');
+    if (!PROMPT_PROVIDERS.has(tracked.provider)) throw Error('This session does not accept prompts from the phone.');
+    if (!tracked.live && !RECEIPT_PROVIDERS.has(tracked.provider)) throw Error('Start this session at the desk first.');
+    if (this.requests.some(row => row.sessionId === sessionId && ['queued', 'sending', 'uncertain'].includes(row.state))) {
+      throw Error('A phone prompt for this session is still waiting. Wait for it, or clear it at the desk.');
+    }
+    if (this.requests.length >= MAX_REQUESTS) throw Error('Too many phone prompts are stored.');
+    const row = { id: requestId, sessionId, text, mode: RECEIPT_PROVIDERS.has(tracked.provider) ? 'receipt' : 'prompt',
+      state: 'queued', message: '', at: this.now(), nextAt: this.now() };
+    this.requests.push(row);
+    this.setRequest(row, {});
+    this.schedule(0);
+    return this.requestSummary(row);
+  }
+
+  schedule(delay) {
+    if (this.closed) return;
+    this.timers.clearTimeout(this.timer);
+    const due = this.requests.filter(row => row.state === 'queued').map(row => row.nextAt);
+    if (!due.length) { this.timer = null; return; }
+    this.timer = this.timers.setTimeout(() => { this.timer = null; this.work().catch(error => this.api.log(`phone: ${error.message}`)); },
+      Math.max(delay, Math.min(...due) - this.now(), 0));
+    this.timer?.unref?.();
+  }
+
+  async work() {
+    if (this.working || this.closed) return;
+    this.working = true;
+    try {
+      for (const row of this.requests.filter(value => value.state === 'queued' && value.nextAt <= this.now())) {
+        if (this.closed) return;
+        await this.deliver(row);
+      }
+    } finally {
+      this.working = false;
+      this.schedule(0);
+    }
+  }
+
+  async deliver(row) {
+    if (this.now() - row.at > QUEUE_LIMIT_MS) {
+      this.setRequest(row, { state: 'failed', message: 'The session stayed busy for 10 minutes. The prompt was not sent.' });
+      if (row.mode === 'receipt') this.api.releaseRequest(row.id).catch(() => {});
+      return;
+    }
+    if (row.mode === 'receipt') {
+      let result;
+      try { result = await this.api.submitRequest(row.sessionId, row.id, row.text, { resume: true }); }
+      catch (error) { result = { state: 'error', message: error.message }; }
+      if (result.state === 'waiting') this.setRequest(row, { state: 'queued', message: `Queued: ${result.message || 'the agent is busy.'}`, nextAt: this.now() + RETRY_MS });
+      else if (result.state === 'sent') this.setRequest(row, { state: row.state === 'working' ? 'working' : 'sent', message: '' });
+      else if (result.state === 'uncertain') this.setRequest(row, { state: 'uncertain', message: 'Could not confirm it was sent. Check the session at the desk; it will not be resent.' });
+      else this.setRequest(row, { state: 'failed', message: result.message || 'The prompt was not sent.' });
+      return;
+    }
+    // sendPrompt: only safe to retry while CliDeck reports nothing was submitted.
+    this.setRequest(row, { state: 'sending' });
+    try {
+      await this.api.sendPrompt(row.sessionId, row.text);
+      this.setRequest(row, { state: 'done', message: 'Sent. The reply will appear when the agent finishes.' });
+    } catch (error) {
+      const message = String(error?.message || error);
+      if (notSubmitted(message)) {
+        const busy = /busy|typing/.test(message);
+        if (busy) this.setRequest(row, { state: 'queued', message: 'Queued: the agent is busy.', nextAt: this.now() + RETRY_MS });
+        else this.setRequest(row, { state: 'failed', message });
+      } else {
+        this.setRequest(row, { state: 'uncertain', message: 'Could not confirm it was sent. Check the session at the desk; it will not be resent.' });
+      }
+    }
+  }
+
+  // Clears an unconfirmed sendPrompt delivery after the user has checked the chat.
+  // Unconfirmed receipt deliveries are held by CliDeck and are cleared at the desk.
+  clear(requestId) {
+    const row = this.requests.find(value => value.id === requestId);
+    if (!row || row.state !== 'uncertain') throw Error('There is no unconfirmed prompt with that ID.');
+    if (row.mode === 'receipt') throw Error('Clear this one at the desk, in the session\'s error notice.');
+    this.setRequest(row, { state: 'done', message: 'Cleared. It was not resent.' });
+    return this.requestSummary(row);
+  }
+
+  // After a plugin restart, match stored requests with CliDeck's receipts.
+  async recoverRequests() {
+    let receipts = [];
+    try { receipts = await this.api.getRequests(); } catch {}
+    for (const row of this.requests) {
+      const receipt = receipts.find(value => value.id === row.id);
+      if (row.state === 'sending') {
+        row.state = 'uncertain'; row.message = 'The plugin restarted while sending. Check the session at the desk; it will not be resent.';
+      } else if (row.mode === 'receipt' && ['sent', 'working'].includes(row.state)) {
+        if (!receipt || receipt.state === 'complete') { row.state = 'done'; row.message = receipt?.message || ''; if (receipt) this.api.releaseRequest(row.id).catch(() => {}); }
+        else if (receipt.state === 'uncertain') { row.state = 'uncertain'; row.message = receipt.message; }
+      } else if (row.mode === 'receipt' && row.state === 'uncertain' && !receipt) {
+        row.state = 'done'; row.message = 'Cleared at the desk. It was not resent.';
+      }
+    }
+    for (const receipt of receipts) {
+      if (!this.requests.some(row => row.id === receipt.id) && receipt.state !== 'uncertain') this.api.releaseRequest(receipt.id).catch(() => {});
+    }
+    this.save();
+  }
+}
+
+module.exports = { Hub, RECEIPT_PROVIDERS, PROMPT_PROVIDERS, snippet };

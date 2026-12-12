@@ -1,0 +1,136 @@
+const { execFile } = require('node:child_process');
+const { JsonStore } = require('./lib/store');
+const { Auth } = require('./lib/auth');
+const { Push } = require('./lib/push');
+const { Hub, snippet } = require('./lib/hub');
+const { PhoneServer } = require('./lib/http');
+
+const REQUIRED = ['getSessions', 'getProjects', 'getTurns', 'submitRequest', 'getRequests', 'releaseRequest', 'sendPrompt', 'writeInput'];
+
+// Best effort: this machine's tailnet name, so status can show the phone's address.
+function tailnetName() {
+  return new Promise(resolve => {
+    execFile('tailscale', ['status', '--json'], { timeout: 3000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+      if (error) { resolve(''); return; }
+      try { resolve(String(JSON.parse(stdout)?.Self?.DNSName || '').replace(/\.$/, '')); } catch { resolve(''); }
+    });
+  });
+}
+
+async function activate(api) {
+  const missing = REQUIRED.filter(name => typeof api[name] !== 'function');
+  if (missing.length) throw Error(`Phone needs a newer CliDeck plugin API (missing ${missing.join(', ')}). Update CliDeck and restart it.`);
+
+  const store = new JsonStore(api.dataDir, 'phone.json', () => ({ version: 1, devices: [], subscriptions: [], requests: [] }));
+  if (store.error) throw Error(store.error);
+  const auth = new Auth(store);
+  const push = new Push(store, { log: message => api.log(message) });
+  let server = null;
+  let port = 0;
+  let listenError = '';
+
+  const notifyPhones = (title, body, sessionId) => {
+    if (!push.subscriptions.length) return;
+    // An open, visible phone page already shows the change.
+    if (server && server.viewers > 0) return;
+    push.notify({ title, body, url: sessionId ? `/#/s/${sessionId}` : '/', tag: sessionId || 'clideck' }).catch(() => {});
+  };
+
+  const hub = new Hub(api, {
+    store,
+    onChange: (kind, data) => server?.broadcast(kind, data),
+    onAttention: (kind, session) => {
+      if (kind === 'prompt' && api.getSetting('push-approvals') !== false) {
+        notifyPhones(`${session.name} needs you`, snippet(session.prompt?.context || 'An approval prompt is waiting.', 200), session.id);
+      } else if (kind === 'reply' && api.getSetting('push-replies') === true) {
+        notifyPhones(`${session.name} replied`, session.last?.text || '', session.id);
+      }
+    },
+  });
+
+  api.onEvent(['status', 'menu', 'turn.user', 'agent.final', 'session.reply'], event => hub.event(event));
+  let refreshing = null;
+  api.onEvent(['session.created', 'session.closed', 'config'], () => {
+    // Several of these can arrive together; one refresh covers them.
+    refreshing ||= hub.refresh().catch(error => api.log(`phone refresh: ${error.message}`)).finally(() => { refreshing = null; });
+  });
+  api.onEvent('user.notice', notice => {
+    if (notice.origin === `plugin:${api.id}` || api.getSetting('push-notices') === false) return;
+    const session = hub.get(notice.sessionId);
+    notifyPhones(session ? session.name : 'CliDeck', String(notice.text || ''), session?.id);
+  });
+
+  const startServer = async () => {
+    const wanted = Number(api.getSetting('port')) || 7843;
+    if (server && port === wanted) return;
+    if (server) { await server.close(); server = null; }
+    const next = new PhoneServer({ dir: api.dir, hub, auth, push, log: message => api.log(message) });
+    try {
+      port = await next.listen(wanted);
+      server = next; listenError = '';
+      api.log(`phone page listening on http://127.0.0.1:${port}`);
+    } catch (error) {
+      await next.close().catch(() => {});
+      port = 0;
+      listenError = `Cannot listen on 127.0.0.1:${wanted}: ${error.message}. Choose another port in the Phone settings.`;
+      api.log(listenError);
+    }
+  };
+
+  api.onSettingsChange(() => { startServer().catch(error => api.log(`phone: ${error.message}`)); });
+  api.onShutdown(async () => {
+    hub.close();
+    if (server) await server.close();
+  });
+
+  const status = async () => {
+    const host = await tailnetName();
+    const ready = Boolean(server);
+    const next = !ready ? listenError || 'The phone page is not running.'
+      : !auth.devices.length ? `Run tailscale serve --bg ${port} on this computer, open ${host ? `https://${host}` : 'this computer\'s tailnet address'} on the phone, then create a code with clideck phone/pair.`
+      : !push.subscriptions.length ? 'Paired. Turn on notifications from the phone page\'s menu to get push alerts.'
+      : 'Ready.';
+    return {
+      ok: ready, port: ready ? port : null, local: ready ? `http://127.0.0.1:${port}` : null,
+      tailnet: host ? `https://${host}` : null,
+      devices: auth.list().length, pushSubscriptions: push.subscriptions.length, viewers: server?.viewers || 0, next,
+    };
+  };
+  const json = value => ({ stdout: `${JSON.stringify(value, null, 2)}\n` });
+  const fail = error => ({ stderr: `Phone: ${error.message}\n`, exitCode: 1 });
+
+  api.registerCommand('status', async ({ args }) => {
+    if (args.length) return fail(Error('Use phone/status.'));
+    const value = await status();
+    return { ...json(value), exitCode: value.ok ? 0 : 1 };
+  });
+  api.registerCommand('pair', async ({ args }) => {
+    if (args.length) return fail(Error('Use phone/pair.'));
+    if (!server) return fail(Error(listenError || 'The phone page is not running.'));
+    const { code, expiresAt } = auth.createCode();
+    return json({ ok: true, code, expiresAt: new Date(expiresAt).toISOString(),
+      next: 'Open the phone page and enter this code. It works once and expires in 10 minutes.' });
+  });
+  api.registerCommand('devices', async ({ args }) => {
+    try {
+      if (args.length === 0) return json({ ok: true, devices: auth.list() });
+      if (args.length !== 2 || args[0] !== 'revoke') throw Error('Use phone/devices [revoke <device-id>].');
+      if (!auth.revoke(args[1])) throw Error('No paired phone has that ID.');
+      push.forgetDevice(args[1]);
+      server?.disconnectDevice(args[1]);
+      return json({ ok: true, devices: auth.list() });
+    } catch (error) { return fail(error); }
+  });
+
+  // Desktop Settings card: a Pair button shows the code in a toast.
+  api.onClientMessage('pair', async (data, context) => {
+    if (!server) { context.reply('paired', { ok: false, message: listenError || 'The phone page is not running.' }); return; }
+    const { code, expiresAt } = auth.createCode();
+    context.reply('paired', { ok: true, code, expiresAt, ...(await status()) });
+  });
+
+  await hub.start();
+  await startServer();
+}
+
+module.exports = { activate };

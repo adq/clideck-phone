@@ -1,0 +1,97 @@
+# Phone
+
+A fast, phone-first page for CliDeck. From your phone you can:
+
+- see every session, grouped by project, with the ones that need you first
+- read each session's chat history
+- send prompts
+- answer approval prompts
+- get push notifications
+
+The page listens only on `127.0.0.1`. Tailscale publishes it to your own devices over HTTPS.
+
+## Set up
+
+1. Install the plugin on the computer that runs CliDeck:
+
+   ```bash
+   clideck plugin install ./phone
+   ```
+
+2. Publish the page to your tailnet. The default port is 7843:
+
+   ```bash
+   tailscale serve --bg 7843
+   ```
+
+   Never use `tailscale funnel` for this page. Funnel puts it on the public internet, and the page can type into your terminals.
+
+3. Run `clideck phone/status`. It shows the address to open on the phone when Tailscale is installed on this computer.
+
+4. Create a pairing code with `clideck phone/pair`, or with the **Pair a phone** button on the plugin's Settings card. The code works once and expires after 10 minutes.
+
+5. Open the address in Chrome on the phone and enter the code. The phone stays paired until you unpair it or revoke it.
+
+6. To get notifications, open the page's menu and turn notifications on. Installing the page to the home screen from Chrome gives it its own icon and window.
+
+## Settings
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Port | 7843 | The local port the page listens on. Point `tailscale serve` at it. |
+| Notify when a session needs you | On | Push when an approval prompt appears. |
+| Notify for clideck notify messages | On | Push the messages agents send with `clideck notify`. |
+| Notify for every finished reply | Off | Push each final reply. |
+| Answer OpenCode approvals from the phone | Off | See OpenCode approvals below. |
+
+No push is sent while the page is open and visible on a phone.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `clideck phone/status` | Port, address, paired phones, push subscriptions and the next setup step. |
+| `clideck phone/pair` | A one-time pairing code. |
+| `clideck phone/devices` | Lists paired phones. |
+| `clideck phone/devices revoke <id>` | Unpairs a phone and stops its notifications. |
+
+## Agent support
+
+| | Claude Code and Codex | OpenCode |
+| --- | --- | --- |
+| Status and chat history | Yes | Yes |
+| Sending prompts | Through CliDeck's request receipts. A retry with the same request never sends twice. Stopped sessions are resumed. | Through CliDeck's prompt path. The session must be running. |
+| Live reply while it works | Yes, for prompts sent from the phone | No. The phone shows "Working…", then the final reply. |
+| Approval prompts | Claude Code: answered from the phone. Codex: answered at the desk. | Answered at the desk unless the setting is on. |
+
+### How a prompt is sent
+
+- If the agent is busy, the prompt waits and is retried every 5 seconds for up to 10 minutes. It is sent once the agent is free.
+- If CliDeck cannot confirm delivery, the prompt is marked "Not confirmed" and is never resent automatically. For Claude Code and Codex, clear it at the desk in the session's error notice. For OpenCode, check the chat on the phone and press **I checked, clear**.
+
+### How an approval is answered
+
+Each prompt the phone shows has an ID. When you tap a choice, the plugin types its number only if that same prompt is still showing in CliDeck. If the prompt was answered at the desk, or a different prompt replaced it, the tap is refused and the phone shows the current state. Nothing stray is typed into the session.
+
+### OpenCode approvals
+
+Check this before turning the setting on. When OpenCode next asks for permission, look at its session in the CliDeck desktop. If it shows as needing you with numbered choices, and typing the number answers it, turn the setting on. Otherwise leave it off, and the phone will tell you to answer at the desk.
+
+## Security
+
+- The page listens only on `127.0.0.1`. Tailscale serve makes it reachable from your tailnet only.
+- Every request needs the pairing cookie. Only a hash of each phone's token is stored.
+- Requests that change anything must come from the page itself (same origin, JSON body).
+- Pairing codes are 8 characters, single use, valid for 10 minutes and destroyed after 5 wrong attempts.
+- Push messages carry no text. The phone fetches the text from your computer when a push arrives, so the push service sees nothing readable. Only the main browser push services are accepted as push endpoints.
+
+## Known limits
+
+- After CliDeck or the plugin restarts, a session's status shows as unknown until its next update. A prompt that was already open is not known until it changes. Check at the desk if a session may be waiting.
+- Spotting approval prompts relies on CliDeck reading the terminal screen, which can occasionally miss one.
+- Chat history shows your messages and the agent's final replies, not tool output.
+- A desktop session's reply streams to the phone only when the prompt came from the phone. Other replies appear when they finish.
+
+## Data
+
+The plugin keeps `phone.json` in its private CliDeck data folder. It holds the hashed device tokens, push subscriptions, the push signing key and recent phone prompts.

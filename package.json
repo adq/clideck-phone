@@ -1,0 +1,10 @@
+{
+  "name": "clideck-phone",
+  "private": true,
+  "description": "CliDeck plugin: a phone page for sessions, prompts, approvals and push notifications over Tailscale.",
+  "scripts": {
+    "test": "node --test test/",
+    "icons": "node scripts/make-icons.js",
+    "validate": "clideck plugin validate ./phone"
+  }
+}
