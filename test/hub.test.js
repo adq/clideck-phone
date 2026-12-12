@@ -180,3 +180,69 @@ test('refresh drops deleted sessions and marks stopped ones', async () => {
   assert.equal(hub.get('s-claude').status, 'stopped');
   assert.equal(hub.get('s-claude').prompt, null);
 });
+
+test('a repeat report of the menu just answered does not create a new prompt', async () => {
+  const { hub, api, attention } = await setup();
+  hub.event(menu('s-claude'));
+  const id = hub.get('s-claude').prompt.id;
+  assert.equal((await hub.choose('s-claude', id, '1')).ok, true);
+  hub.event(menu('s-claude'));
+  assert.equal(hub.get('s-claude').prompt, null);
+  assert.equal(attention.filter(([kind]) => kind === 'prompt').length, 1);
+  // Once the menu goes away, the same text is a genuinely new prompt.
+  hub.event({ type: 'menu', sessionId: 's-claude', choices: [] });
+  hub.event(menu('s-claude'));
+  assert.ok(hub.get('s-claude').prompt);
+  assert.equal(api.calls.filter(([name]) => name === 'writeInput').length, 1);
+});
+
+test('terminal control characters are removed from prompts', async () => {
+  const { hub, api, timers } = await setup();
+  hub.submit('s-open', 'req-ctrl0001', 'hello\x1b[201~\x031\r\nnext\tline');
+  await timers.flush();
+  assert.deepEqual(api.calls.find(([name]) => name === 'sendPrompt'), ['sendPrompt', 's-open', 'hello[201~1\nnext\tline']);
+});
+
+test('a retry of a pruned request is recognised and not sent again', async () => {
+  const { hub, api, timers, store } = await setup();
+  hub.submit('s-claude', 'req-old00001', 'first');
+  await timers.flush();
+  store.value.requests = [];
+  const again = hub.submit('s-claude', 'req-old00001', 'first');
+  assert.equal(again.state, 'done');
+  assert.throws(() => hub.submit('s-claude', 'req-old00001', 'other'), /different prompt/);
+  await timers.flush();
+  assert.equal(api.calls.filter(([name]) => name === 'submitRequest').length, 1);
+});
+
+test('a reply that finishes before submitRequest returns is not overwritten', async () => {
+  const { hub, api, timers } = await setup();
+  api.submitRequest = async (...args) => {
+    api.calls.push(['submitRequest', ...args]);
+    hub.event({ type: 'session.reply', origin: 'plugin:phone', phase: 'agent.final', sessionId: 's-claude', requestId: 'req-race0001', text: 'fast' });
+    return { state: 'sent', message: '' };
+  };
+  hub.submit('s-claude', 'req-race0001', 'quick one');
+  await timers.flush();
+  assert.equal(hub.get('s-claude').request.state, 'done');
+});
+
+test('restart recovery follows CliDeck receipts for every receipt-backed state', async () => {
+  const row = (id, state) => ({ id, sessionId: 's-claude', text: id, mode: 'receipt', state, message: '', at: 1, nextAt: 1 });
+  const api = fakeApi();
+  api.receipts = [
+    { id: 'req-unc-done', state: 'complete', message: 'x' },
+    { id: 'req-q-done', state: 'complete', message: '', answer: 'hi' },
+    { id: 'req-q-work', state: 'working', message: '' },
+    { id: 'req-q-pend', state: 'pending', message: '' },
+  ];
+  const { store } = tempStore({ requests: [row('req-unc-done', 'uncertain'), row('req-q-done', 'queued'), row('req-q-work', 'queued'), row('req-q-pend', 'queued'), row('req-q-none', 'queued')] });
+  const hub = new Hub(api, { store, timers: manualTimers() });
+  await hub.recoverRequests();
+  const state = id => store.value.requests.find(value => value.id === id).state;
+  assert.equal(state('req-unc-done'), 'done');
+  assert.equal(state('req-q-done'), 'done');
+  assert.equal(state('req-q-work'), 'working');
+  assert.equal(state('req-q-pend'), 'queued');
+  assert.equal(state('req-q-none'), 'queued');
+});

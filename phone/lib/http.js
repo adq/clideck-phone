@@ -78,8 +78,9 @@ class PhoneServer {
     clearInterval(this.heartbeat);
     for (const client of this.clients) client.res.end();
     this.clients.clear();
-    await new Promise(resolve => this.server.close(() => resolve()));
+    const closed = new Promise(resolve => this.server.close(() => resolve()));
     this.server.closeAllConnections?.();
+    await closed;
   }
 
   get viewers() { return this.clients.size; }
@@ -139,6 +140,7 @@ class PhoneServer {
     if (path === '/api/logout' && req.method === 'POST') {
       this.push.forgetDevice(device.id);
       this.auth.revoke(device.id);
+      this.disconnectDevice(device.id);
       res.setHeader('Set-Cookie', sessionCookie('').replace('Max-Age=31536000', 'Max-Age=0'));
       return sendJson(res, 200, { ok: true });
     }

@@ -5,8 +5,8 @@ const { generateKeyPairSync, createPrivateKey, createPublicKey, sign, randomUUID
 // is needed: the service worker fetches the text from /api/push/pending when a
 // push arrives. Only the VAPID signature (an ES256 JWT) is required.
 
-const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^updates\.push\.services\.mozilla\.com$/,
-  /(^|\.)push\.apple\.com$/, /(^|\.)notify\.windows\.com$/];
+// Apple's push service is left out: it rejects the placeholder VAPID subject.
+const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^updates\.push\.services\.mozilla\.com$/, /(^|\.)notify\.windows\.com$/];
 const MAX_SUBSCRIPTIONS = 20;
 const MAX_ITEMS = 30;
 const ITEM_TTL_MS = 10 * 60 * 1000;

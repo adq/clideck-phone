@@ -49,18 +49,25 @@ async function activate(api) {
   });
 
   api.onEvent(['status', 'menu', 'turn.user', 'agent.final', 'session.reply'], event => hub.event(event));
-  let refreshing = null;
-  api.onEvent(['session.created', 'session.closed', 'config'], () => {
-    // Several of these can arrive together; one refresh covers them.
-    refreshing ||= hub.refresh().catch(error => api.log(`phone refresh: ${error.message}`)).finally(() => { refreshing = null; });
-  });
+  // Several lifecycle events can arrive together; one refresh covers them. An
+  // event during a refresh queues one more, so a session created after the
+  // snapshot was taken is never missed.
+  let refreshing = false, again = false;
+  const refresh = async () => {
+    if (refreshing) { again = true; return; }
+    refreshing = true;
+    try {
+      do { again = false; await hub.refresh().catch(error => api.log(`phone refresh: ${error.message}`)); } while (again);
+    } finally { refreshing = false; }
+  };
+  api.onEvent(['session.created', 'session.closed', 'config'], () => { refresh(); });
   api.onEvent('user.notice', notice => {
     if (notice.origin === `plugin:${api.id}` || api.getSetting('push-notices') === false) return;
     const session = hub.get(notice.sessionId);
     notifyPhones(session ? session.name : 'CliDeck', String(notice.text || ''), session?.id);
   });
 
-  const startServer = async () => {
+  const restartServer = async () => {
     const wanted = Number(api.getSetting('port')) || 7843;
     if (server && port === wanted) return;
     if (server) { await server.close(); server = null; }
@@ -77,9 +84,13 @@ async function activate(api) {
     }
   };
 
-  api.onSettingsChange(() => { startServer().catch(error => api.log(`phone: ${error.message}`)); });
+  // Settings changes can arrive back to back; restarts run one at a time.
+  let serverJob = Promise.resolve();
+  const startServer = () => (serverJob = serverJob.then(restartServer).catch(error => api.log(`phone: ${error.message}`)));
+  api.onSettingsChange(() => { startServer(); });
   api.onShutdown(async () => {
     hub.close();
+    await serverJob;
     if (server) await server.close();
   });
 

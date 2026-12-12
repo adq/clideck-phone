@@ -1,4 +1,4 @@
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 
 // Providers whose prompts go through submitRequest (native receipts, reply ownership).
 // Every other agent with ask support goes through sendPrompt.
@@ -9,11 +9,15 @@ const RETRY_MS = 5000;
 const QUEUE_LIMIT_MS = 10 * 60 * 1000;
 const MAX_TEXT = 16000;
 const MAX_REQUESTS = 200;
+const MAX_SEEN_IDS = 2000;
 
 const snippet = (text, max = 280) => {
   const value = String(text || '').replace(/\s+/g, ' ').trim();
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 };
+// Prompts are pasted into a terminal: drop control characters (escape sequences
+// could end the paste early and act as keystrokes), keeping newlines and tabs.
+const cleanPrompt = text => String(text).replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 const notSubmitted = message => /^Session is unavailable|^Prompt was not accepted|^Prompt is invalid/.test(message);
 
 // Tracks every CliDeck session and the phone's own prompt requests, answers
@@ -28,9 +32,11 @@ class Hub {
     this.timer = null;
     this.working = false;
     if (!Array.isArray(store.value.requests)) store.value.requests = [];
+    if (!Array.isArray(store.value.seenIds)) store.value.seenIds = [];
   }
 
   get requests() { return this.store.value.requests; }
+  get seenIds() { return this.store.value.seenIds; }
 
   async start() {
     await this.refresh();
@@ -134,10 +140,13 @@ class Hub {
       const choices = Array.isArray(event.choices) ? event.choices
         .filter(choice => choice && /^\d{1,2}$/.test(String(choice.value)))
         .map(choice => ({ value: String(choice.value), label: snippet(choice.label, 200) })) : [];
-      if (!choices.length) tracked.prompt = null;
+      if (!choices.length) { tracked.prompt = null; tracked.answeredKey = null; }
       else {
         const context = String(event.context || '').slice(0, 2000);
         const key = JSON.stringify([context, choices]);
+        // A report of the menu just answered, before the agent redraws, is not a new prompt.
+        if (key === tracked.answeredKey) return;
+        tracked.answeredKey = null;
         if (tracked.prompt?.key !== key) {
           tracked.prompt = { id: randomUUID(), key, context, choices, at: this.now() };
           this.onAttention('prompt', this.summary(tracked));
@@ -190,6 +199,7 @@ class Hub {
     if (!tracked.live) return { ok: false, code: 'gone', message: 'The session is not running.' };
     // Clear first so a second tap, or a duplicate request, cannot type again.
     tracked.prompt = null;
+    tracked.answeredKey = prompt.key;
     this.onChange('session', this.summary(tracked));
     try {
       await this.api.writeInput(sessionId, choice.value);
@@ -224,13 +234,22 @@ class Hub {
 
   // Accepts a prompt from the phone. The same requestId always maps to the same
   // request, so a phone retry never sends twice.
-  submit(sessionId, requestId, text) {
+  submit(sessionId, requestId, rawText) {
     if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{8,100}$/.test(requestId)) throw Error('Invalid request ID.');
-    if (typeof text !== 'string' || !text.trim() || text.length > MAX_TEXT) throw Error(`Write 1 to ${MAX_TEXT} characters.`);
+    if (typeof rawText !== 'string') throw Error('Write a message.');
+    const text = cleanPrompt(rawText);
+    if (!text.trim() || text.length > MAX_TEXT) throw Error(`Write 1 to ${MAX_TEXT} characters.`);
+    const fingerprint = createHash('sha256').update(`${sessionId}\n${text}`).digest('hex');
     const existing = this.requests.find(row => row.id === requestId);
     if (existing) {
       if (existing.sessionId !== sessionId || existing.text !== text) throw Error('Request ID already used for a different prompt.');
       return this.requestSummary(existing);
+    }
+    // Finished requests are pruned, but their IDs are remembered so a late retry never sends twice.
+    const seen = this.seenIds.find(row => row.id === requestId);
+    if (seen) {
+      if (seen.fingerprint !== fingerprint) throw Error('Request ID already used for a different prompt.');
+      return { id: requestId, sessionId, text: snippet(text, 200), state: 'done', message: 'Already sent earlier. It was not sent again.', at: seen.at, clearable: false };
     }
     const tracked = this.sessions.get(sessionId);
     if (!tracked) throw Error('Session no longer exists.');
@@ -240,6 +259,7 @@ class Hub {
       throw Error('A phone prompt for this session is still waiting. Wait for it, or clear it at the desk.');
     }
     if (this.requests.length >= MAX_REQUESTS) throw Error('Too many phone prompts are stored.');
+    this.store.value.seenIds = [...this.seenIds, { id: requestId, fingerprint, at: this.now() }].slice(-MAX_SEEN_IDS);
     const row = { id: requestId, sessionId, text, mode: RECEIPT_PROVIDERS.has(tracked.provider) ? 'receipt' : 'prompt',
       state: 'queued', message: '', at: this.now(), nextAt: this.now() };
     this.requests.push(row);
@@ -282,8 +302,10 @@ class Hub {
       let result;
       try { result = await this.api.submitRequest(row.sessionId, row.id, row.text, { resume: true }); }
       catch (error) { result = { state: 'error', message: error.message }; }
+      // The reply may have started or finished while submitRequest was running.
+      if (row.state !== 'queued' || !this.requests.includes(row)) return;
       if (result.state === 'waiting') this.setRequest(row, { state: 'queued', message: `Queued: ${result.message || 'the agent is busy.'}`, nextAt: this.now() + RETRY_MS });
-      else if (result.state === 'sent') this.setRequest(row, { state: row.state === 'working' ? 'working' : 'sent', message: '' });
+      else if (result.state === 'sent') this.setRequest(row, { state: 'sent', message: '' });
       else if (result.state === 'uncertain') this.setRequest(row, { state: 'uncertain', message: 'Could not confirm it was sent. Check the session at the desk; it will not be resent.' });
       else this.setRequest(row, { state: 'failed', message: result.message || 'The prompt was not sent.' });
       return;
@@ -323,11 +345,19 @@ class Hub {
       const receipt = receipts.find(value => value.id === row.id);
       if (row.state === 'sending') {
         row.state = 'uncertain'; row.message = 'The plugin restarted while sending. Check the session at the desk; it will not be resent.';
-      } else if (row.mode === 'receipt' && ['sent', 'working'].includes(row.state)) {
-        if (!receipt || receipt.state === 'complete') { row.state = 'done'; row.message = receipt?.message || ''; if (receipt) this.api.releaseRequest(row.id).catch(() => {}); }
-        else if (receipt.state === 'uncertain') { row.state = 'uncertain'; row.message = receipt.message; }
-      } else if (row.mode === 'receipt' && row.state === 'uncertain' && !receipt) {
-        row.state = 'done'; row.message = 'Cleared at the desk. It was not resent.';
+      } else if (row.mode === 'receipt' && row.state !== 'done' && row.state !== 'failed') {
+        if (receipt?.state === 'uncertain') { row.state = 'uncertain'; row.message = receipt.message; }
+        else if (receipt?.state === 'complete') {
+          row.state = 'done'; row.message = receipt.answer ? '' : receipt.message || '';
+          this.api.releaseRequest(row.id).catch(() => {});
+        } else if (receipt && ['sent', 'working'].includes(receipt.state)) {
+          // Delivered and still running: the reply events will finish it.
+          row.state = receipt.state;
+        } else if (receipt) {
+          // Not delivered yet. Retrying with the same ID is safe.
+          row.state = 'queued'; row.nextAt = this.now();
+        } else if (row.state === 'uncertain') { row.state = 'done'; row.message = 'Cleared at the desk. It was not resent.'; }
+        else if (row.state !== 'queued') { row.state = 'done'; row.message = 'The plugin restarted before the reply was captured. Check the session; it was not resent.'; }
       }
     }
     for (const receipt of receipts) {

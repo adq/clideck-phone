@@ -83,12 +83,13 @@ Check this before turning the setting on. When OpenCode next asks for permission
 - Every request needs the pairing cookie. Only a hash of each phone's token is stored.
 - Requests that change anything must come from the page itself (same origin, JSON body).
 - Pairing codes are 8 characters, single use, valid for 10 minutes and destroyed after 5 wrong attempts.
-- Push messages carry no text. The phone fetches the text from your computer when a push arrives, so the push service sees nothing readable. Only the main browser push services are accepted as push endpoints.
+- Push messages carry no text. The phone fetches the text from your computer when a push arrives, so the push service sees nothing readable. Only Chrome, Firefox and Edge push services are accepted. Safari is not supported.
 
 ## Known limits
 
 - After CliDeck or the plugin restarts, a session's status shows as unknown until its next update. A prompt that was already open is not known until it changes. Check at the desk if a session may be waiting.
 - Spotting approval prompts relies on CliDeck reading the terminal screen, which can occasionally miss one.
+- The prompt check compares against the last prompt CliDeck reported. If you answer at the desk in the fraction of a second before CliDeck reports the change, a phone tap that arrives in that gap can still be typed. Closing that gap needs CliDeck to check and type in one step.
 - Chat history shows your messages and the agent's final replies, not tool output.
 - A desktop session's reply streams to the phone only when the prompt came from the phone. Other replies appear when they finish.
 

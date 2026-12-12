@@ -83,7 +83,7 @@ test('push wakes subscribers, drops expired ones, and hands each device its item
 test('endpoint allowlist covers the main push services', () => {
   assert.ok(validEndpoint('https://fcm.googleapis.com/fcm/send/x'));
   assert.ok(validEndpoint('https://updates.push.services.mozilla.com/wpush/v2/x'));
-  assert.ok(validEndpoint('https://web.push.apple.com/x'));
+  assert.ok(!validEndpoint('https://web.push.apple.com/x'), 'Apple rejects the placeholder VAPID subject');
   assert.ok(!validEndpoint('https://fcm.googleapis.com.evil.com/x'));
   assert.ok(!validEndpoint('https://fcm.googleapis.com:8443/x'));
   assert.ok(!validEndpoint('https://127.0.0.1/x'));

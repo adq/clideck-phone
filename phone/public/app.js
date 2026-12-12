@@ -44,7 +44,7 @@ async function api(path, body) {
   const response = await fetch(path, { credentials: 'same-origin', ...options });
   let data = {};
   try { data = await response.json(); } catch {}
-  if (response.status === 401 && data.pair) { state.paired = false; disconnect(); render(); }
+  if (response.status === 401 && data.pair) unpaired();
   if (!response.ok) throw Object.assign(new Error(data.error || `Request failed (${response.status}).`), { status: response.status, data });
   return data;
 }
@@ -97,6 +97,15 @@ function connect() {
     if (row) row.request = request;
     if (request.sessionId === currentId()) renderSessionDock();
   });
+}
+
+// Forget everything shown from the computer once this phone is no longer paired.
+function unpaired() {
+  state.paired = false;
+  disconnect();
+  state.sessions = new Map(); state.turns = []; state.turnsFor = null;
+  if (currentId()) history.replaceState(null, '', '#/');
+  render();
 }
 
 function disconnect() {
@@ -184,7 +193,7 @@ function sortedSessions() {
 }
 
 function renderList() {
-  if (currentId()) return;
+  if (currentId() || !state.paired) return;
   $('#title-text').textContent = 'CliDeck';
   const needs = [...state.sessions.values()].filter((row) => row.status === 'needs-you').length;
   const working = [...state.sessions.values()].filter((row) => row.status === 'working').length;
@@ -356,6 +365,14 @@ async function sendPrompt(id, textarea, button) {
   button.disabled = true;
   try {
     const { request } = await api(`/api/sessions/${row.id}/prompt`, { requestId, text });
+    if (request.state === 'failed') {
+      // An earlier attempt with this ID was refused; keep the text for a fresh try.
+      saveDraft(row.id, { text }); button.textContent = 'Send'; toast(request.message || 'Not sent.');
+      const current = state.sessions.get(row.id);
+      if (current) current.request = request;
+      renderSessionDock();
+      return;
+    }
     saveDraft(row.id, {});
     textarea.value = ''; autosize(textarea); button.textContent = 'Send';
     const current = state.sessions.get(row.id);
@@ -367,8 +384,10 @@ async function sendPrompt(id, textarea, button) {
     }
     renderSessionDock();
   } catch (error) {
-    if (error.status) { saveDraft(row.id, { text }); toast(error.message); button.textContent = 'Send'; }
-    else { toast('Could not reach the computer. Press Retry; it will not send twice.'); button.textContent = 'Retry'; }
+    // Only a refusal from the plugin itself (4xx) means nothing was accepted. A
+    // network failure or a proxy error (5xx) may have delivered it, so keep the ID.
+    if (error.status >= 400 && error.status < 500) { saveDraft(row.id, { text }); toast(error.message); button.textContent = 'Send'; }
+    else { toast('Could not confirm the computer got it. Press Retry; it will not send twice.'); button.textContent = 'Retry'; }
   } finally { button.disabled = false; }
 }
 
@@ -437,7 +456,7 @@ async function unpair() {
   const subscription = await pushSubscription().catch(() => null);
   if (subscription) await subscription.unsubscribe().catch(() => {});
   await api('/api/logout', {}).catch(() => {});
-  state.paired = false; disconnect(); render();
+  unpaired();
 }
 
 function setupChrome() {
