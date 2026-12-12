@@ -3,8 +3,8 @@
 // scroll() is limited to one screen, and an escape sequence longer than 256
 // characters is dropped, so hostile output cannot stall the plugin or grow memory.
 // Escape codes with intermediate characters, such as ESC ( B or ESC % G, are
-// skipped whole instead of printing their last character, and a control
-// character inside an unfinished escape code is handled as usual.
+// skipped whole instead of printing their last character, and control
+// characters inside an unfinished escape code are handled as xterm does.
 const { isRegionalIndicator, wcwidth } = require('./wcwidth');
 
 const DEFAULT_HISTORY_LINES = 2000;
@@ -215,6 +215,18 @@ class Screen {
         continue;
       }
 
+      // Inside an unfinished escape code, as in xterm: ESC starts a new one,
+      // CAN and SUB cancel it, other control characters take effect without
+      // ending it, and DEL is ignored. A character beyond ASCII cancels the
+      // code and is printed.
+      if (this.state === 'csi' || this.state === 'escape' || this.state === 'intermediate') {
+        if (character === '\x18' || character === '\x1a') { this.sequence = ''; this.state = 'normal'; continue; }
+        if (character === '\x1b') { this.sequence = ''; this.state = 'escape'; continue; }
+        if (character < ' ') { this.control(character); continue; }
+        if (character === '\x7f') continue;
+        if (character > '\x7f') { this.sequence = ''; this.state = 'normal'; }
+      }
+
       if (this.state === 'csi') {
         this.sequence += character;
         if (this.sequence.length > 256) { this.sequence = ''; this.state = 'normal'; continue; }
@@ -225,9 +237,6 @@ class Screen {
         }
         continue;
       }
-
-      // A control character cuts an unfinished escape code short and is handled as usual.
-      if ((this.state === 'escape' || this.state === 'intermediate') && character < ' ') this.state = 'normal';
 
       if (this.state === 'escape') {
         if (character === '[') {
@@ -251,13 +260,19 @@ class Screen {
       }
 
       if (character === '\x1b') this.state = 'escape';
-      else if (character === '\r') this.x = 0;
-      else if (character === '\n') this.newline();
-      else if (character === '\b' || character === '\x7f') this.x = Math.max(0, this.x - 1);
-      else if (character === '\t') {
-        const next = Math.min(this.cols, this.x + (8 - (this.x % 8)));
-        while (this.x < next) this.put(' ');
-      } else if (character >= ' ') this.put(character);
+      else if (character === '\x7f') this.x = Math.max(0, this.x - 1);
+      else if (character < ' ') this.control(character);
+      else this.put(character);
+    }
+  }
+
+  control(character) {
+    if (character === '\r') this.x = 0;
+    else if (character === '\n') this.newline();
+    else if (character === '\b') this.x = Math.max(0, this.x - 1);
+    else if (character === '\t') {
+      const next = Math.min(this.cols, this.x + (8 - (this.x % 8)));
+      while (this.x < next) this.put(' ');
     }
   }
 

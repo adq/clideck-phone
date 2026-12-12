@@ -120,7 +120,13 @@ test('colour and mode codes leave the text alone', () => {
   assert.deepEqual(drawn('a\x1b(Bb\x1b)0c\x1b%Gd\x1b#8e\x1b Ff'), ['abcdef'], 'codes with intermediate characters are skipped whole');
   assert.deepEqual(drawn('a\x1b(%5b'), ['ab'], 'several intermediate characters');
   assert.deepEqual(drawn('a\x1b(\x1b[31mb\x1b[0m'), ['ab'], 'a new escape code inside an unfinished one starts over');
-  assert.deepEqual(drawn('a\x1b\r\nb'), ['a', 'b'], 'a line break inside an unfinished escape code still breaks the line');
+  assert.deepEqual(drawn('a\x1b\r\nbc'), ['a', 'c'], 'a line break inside an escape code takes effect; b still ends the code');
+  assert.deepEqual(drawn('a\x1b[1\r\nmb'), ['a', 'b'], 'the same inside a CSI code');
+  assert.deepEqual(drawn('ab\x1b[1\x18c'), ['abc'], 'CAN cancels a code');
+  assert.deepEqual(drawn('ab\x1b(\x1ac'), ['abc'], 'SUB cancels a code');
+  assert.deepEqual(drawn('ab\x1b(\x7fBc'), ['abc'], 'DEL inside a code is ignored');
+  assert.deepEqual(drawn('a\x1b(界b'), ['a界b'], 'a character beyond ASCII cancels the code and is printed');
+  assert.deepEqual(drawn('a\x1b[12界b'), ['a界b'], 'the same inside a CSI code');
   const split = new Screen(20, 5);
   split.write('a\x1b'); split.write('('); split.write('Bb');
   assert.deepEqual(split.lines(), ['ab'], 'a code split across writes');

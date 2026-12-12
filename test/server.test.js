@@ -45,7 +45,8 @@ async function plugin({ settings = {}, refuse = [], api: extra = {} } = {}) {
     async getSession(id) { const row = api.sessions.find(value => value.sessionId === id); return row ? { ...row } : null; },
     ...extra,
   });
-  await activate(api);
+  try { await activate(api); }
+  catch (error) { fs.rmSync(api.dataDir, { recursive: true, force: true }); throw error; }
   const emit = async (type, event) => {
     for (const handler of handlers.get(type) || []) handler({ type, ...event });
     for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
@@ -140,7 +141,7 @@ test('a CliDeck missing a required API refuses to start the plugin', async () =>
   await assert.rejects(activate(api), /newer CliDeck plugin API \(missing writeInput\)/);
 });
 
-test('status, pairing and device commands', async t => {
+test('status, pairing and device commands', { timeout: 5000 }, async t => {
   const ctx = await plugin({ settings: { access: 'paired' } }); t.after(ctx.close);
   const status = await ctx.run('status');
   assert.equal(status.exitCode, 0);
@@ -155,12 +156,22 @@ test('status, pairing and device commands', async t => {
   const paired = await fetch(`${ctx.base}/api/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: ctx.base },
     body: JSON.stringify({ code: pair.value.code, name: 'Test phone' }) });
   assert.equal(paired.status, 200);
+  const cookie = paired.headers.get('set-cookie').split(';')[0];
+  const subscribed = await fetch(`${ctx.base}/api/push/subscribe`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: ctx.base, Cookie: cookie },
+    body: JSON.stringify({ subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/x' } }) });
+  assert.equal(subscribed.status, 200);
+  const events = await readStream(await fetch(`${ctx.base}/events`, { headers: { Cookie: cookie } }));
+  assert.ok(await events.until(/event: snapshot/));
   const devices = await ctx.run('devices');
   assert.equal(devices.value.devices.length, 1);
   assert.equal((await ctx.run('devices', 'revoke', 'nope')).exitCode, 1);
   assert.equal((await ctx.run('devices', 'bad')).exitCode, 1);
   const revoked = await ctx.run('devices', 'revoke', devices.value.devices[0].id);
   assert.deepEqual(revoked.value.devices, []);
+  assert.equal(await events.until(/never/), false, 'the revoked phone\'s stream is closed');
+  const saved = JSON.parse(fs.readFileSync(join(ctx.api.dataDir, 'phone.json'), 'utf8'));
+  assert.deepEqual(saved.subscriptions, [], 'its push subscription is dropped');
 });
 
 test('pairing is refused while access is open', async t => {
@@ -194,9 +205,12 @@ test('a port that is taken is reported, and choosing another one starts the page
 
   ctx.api.settings.port = await freePort();
   for (const listener of ctx.settingsListeners) listener();
-  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
-  await new Promise(resolve => setTimeout(resolve, 50));
-  const after = await ctx.run('status');
+  let after;
+  for (const deadline = Date.now() + 3000; Date.now() < deadline;) {
+    after = await ctx.run('status');
+    if (after.exitCode === 0) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
   assert.equal(after.exitCode, 0);
   assert.equal(after.value.port, ctx.api.settings.port);
 });
