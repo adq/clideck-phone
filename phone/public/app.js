@@ -324,7 +324,7 @@ function renderTerm(keepPosition) {
   if (term?.message) children.push(el('div', { class: 'note' }, term.message,
     term.source ? null : el('button', { class: 'retry', onclick: () => { closeTerm(); renderTerm(false); } }, 'Retry')));
   if (!term?.lines) children.push(el('div', { class: 'note' }, 'Connecting…'));
-  else if (!term.lines.length) children.push(el('div', { class: 'note' }, 'Nothing on screen yet. It fills in as the session draws.'));
+  else if (!term.lines.length) children.push(el('div', { class: 'note' }, 'Nothing printed since the Phone plugin started. This fills in when the session next prints.'));
   else children.push(el('pre', { class: state.wrap ? 'wrap' : '' }, term.lines.join('\n')));
   holder.replaceChildren(...children);
   if (!keepPosition || atBottom) holder.scrollTop = holder.scrollHeight;
