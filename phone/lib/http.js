@@ -213,7 +213,7 @@ class PhoneServer {
       catch (error) { return sendJson(res, error.status || 409, { error: error.message }); }
     }
 
-    const match = /^\/api\/sessions\/([a-zA-Z0-9-]{1,100})\/(turns|screen|prompt|choose|clear|key)$/.exec(path);
+    const match = /^\/api\/sessions\/([a-zA-Z0-9-]{1,100})\/(turns|screen|prompt|choose|clear|key|close)$/.exec(path);
     if (!match) return sendJson(res, 404, { error: 'Not found.' });
     const [, sessionId, action] = match;
 
@@ -232,6 +232,10 @@ class PhoneServer {
     if (action === 'choose') {
       const result = await this.hub.choose(sessionId, String(body.promptId || ''), String(body.value || ''));
       return sendJson(res, result.ok ? 200 : 409, result.ok ? result : { error: result.message, ...result });
+    }
+    if (action === 'close') {
+      try { return sendJson(res, 200, await this.hub.closeSession(sessionId, body?.name)); }
+      catch (error) { return sendJson(res, 409, { error: error.message }); }
     }
     if (action === 'key') {
       try { return sendJson(res, 200, await this.hub.pressKey(sessionId, body?.key, { confirmed: body?.confirmed === true })); }

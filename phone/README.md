@@ -46,6 +46,10 @@ The phone cannot choose any other folder: only projects set up in CliDeck are of
 
 The Terminal tab has an **Esc** button. It presses Esc in the session's terminal, as if typed at the desk. Use it to cancel a question the phone shows no answer card for, such as Claude Code's tick-box questions: once the question is gone, a message you sent from the phone is delivered. While the agent is working, Esc interrupts it, so the phone asks first.
 
+## Closing a session
+
+On a session's page, the menu has **Close this session**. It does what closing does at the desk: the agent stops, and CliDeck removes the session and its chat. The agent's own conversation files outside CliDeck are not touched. The phone asks first, and a close cannot be undone.
+
 ## Settings
 
 | Setting | Default | What it does |

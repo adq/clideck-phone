@@ -607,6 +607,7 @@ async function renderMenu() {
   // The access mode can change while the page is open.
   state.me = await api('/api/me').catch(() => state.me);
   $('#unpair').hidden = state.me?.pairing === false;
+  $('#close-session').hidden = !currentId() || !state.sessions.has(currentId());
   if (!window.isSecureContext) { button.textContent = 'Notifications need HTTPS'; button.disabled = true; return; }
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) { button.textContent = 'Notifications not supported here'; button.disabled = true; return; }
   const subscription = await pushSubscription().catch(() => null);
@@ -632,6 +633,20 @@ async function togglePush() {
   renderMenu();
 }
 
+// Closing removes the session and its chat from CliDeck, as at the desk.
+async function closeSession() {
+  const id = currentId();
+  const row = state.sessions.get(id);
+  if (!row) return;
+  const what = row.live ? 'This ends the agent and removes the session and its chat from CliDeck.' : 'This removes the session and its chat from CliDeck.';
+  if (!confirm(`Close ${row.name}? ${what} It cannot be undone.`)) return;
+  try {
+    await api(`/api/sessions/${id}/close`, { name: row.name });
+    toast(`Closed ${row.name}.`);
+    if (currentId() === id) location.hash = '#/';
+  } catch (error) { toast(error.message); }
+}
+
 async function unpair() {
   if (!confirm('Unpair this phone? You will need a new code to use it again.')) return;
   try { await api('/api/logout', {}); }
@@ -652,6 +667,7 @@ function setupChrome() {
   document.addEventListener('click', (event) => { if (!$('#menu').contains(event.target)) $('#menu').hidden = true; });
   $('#push-toggle').addEventListener('click', () => { $('#menu').hidden = true; togglePush(); });
   $('#unpair').addEventListener('click', () => { $('#menu').hidden = true; unpair(); });
+  $('#close-session').addEventListener('click', () => { $('#menu').hidden = true; closeSession(); });
   setInterval(() => { if (!currentId() && !document.hidden) renderList(); }, 30_000);
 }
 

@@ -42,6 +42,7 @@ button { font: inherit; color: inherit; }
 }
 .menu button { background: none; border: 0; text-align: left; padding: 14px 16px; }
 .menu button + button { border-top: 1px solid var(--rule); }
+.menu button.danger { color: var(--warn); }
 main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 /* list */

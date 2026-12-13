@@ -336,3 +336,13 @@ test('the phone can press Esc in a session; cross-site presses are refused', asy
   assert.equal((await ctx.post('/api/sessions/s-dorm/key', { key: 'escape', confirmed: true }, headers)).status, 409);
   assert.deepEqual(ctx.api.calls.filter(([name]) => name === 'writeInput'), [['writeInput', 's-claude', '\x1b']]);
 });
+
+test('the phone can close a session by name; cross-site closes are refused', async t => {
+  const ctx = await serve(); t.after(() => ctx.server.close());
+  const { headers, cookie } = await paired(ctx);
+  const evil = await ctx.post('/api/sessions/s-claude/close', { name: 'Claude one' }, { 'Content-Type': 'application/json', Origin: 'https://evil.example', Cookie: cookie });
+  assert.equal(evil.status, 403);
+  assert.equal((await ctx.post('/api/sessions/s-claude/close', { name: 'wrong' }, headers)).status, 409);
+  assert.equal((await ctx.post('/api/sessions/s-claude/close', { name: 'Claude one' }, headers)).status, 200);
+  assert.deepEqual(ctx.api.calls.filter(([name]) => name === 'closeSession'), [['closeSession', 's-claude']]);
+});

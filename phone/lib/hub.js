@@ -413,6 +413,19 @@ class Hub {
 
   // ---- approval prompts ---------------------------------------------------
 
+  // Closes a session as the desk does: the agent ends and CliDeck removes the
+  // session and its chat. The name must match, so a stale page cannot close a
+  // session it does not show.
+  async closeSession(sessionId, name) {
+    if (typeof this.api.closeSession !== 'function') throw Error('Closing sessions needs a newer CliDeck.');
+    const tracked = this.sessions.get(sessionId);
+    if (!tracked) throw Error('Session no longer exists.');
+    if (typeof name !== 'string' || name !== tracked.name) throw Error('The session changed. Reload and try again.');
+    if (!(await this.api.closeSession(sessionId))) throw Error('CliDeck did not close the session.');
+    await this.sync();
+    return { ok: true };
+  }
+
   // Presses a key in a running session's terminal, as if typed at the desk.
   // Esc cancels a question the phone cannot answer, or interrupts a working
   // agent: unless confirmed, it is refused while the session works or its

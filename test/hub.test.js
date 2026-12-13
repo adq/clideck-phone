@@ -721,3 +721,21 @@ test('Esc: running sessions only, only the escape key, confirmation unless idle,
   for (const key of ['enter', 'toString', ['escape'], undefined]) await assert.rejects(hub.pressKey('s-claude', key, { confirmed: true }), /not available/);
   assert.equal(pressed().length, 3);
 });
+
+test('closing a session needs its current name, closes it in CliDeck and drops it from the list', async () => {
+  const { hub, api, changes } = await setup();
+  await assert.rejects(hub.closeSession('s-claude', 'Someone else'), /changed/);
+  await assert.rejects(hub.closeSession('s-claude'), /changed/);
+  await assert.rejects(hub.closeSession('nope', 'Claude one'), /no longer exists/);
+  assert.equal(api.calls.some(([name]) => name === 'closeSession'), false);
+  assert.deepEqual(await hub.closeSession('s-claude', 'Claude one'), { ok: true });
+  assert.deepEqual(api.calls.filter(([name]) => name === 'closeSession'), [['closeSession', 's-claude']]);
+  assert.equal(hub.get('s-claude'), null);
+  assert.ok(changes.some(([kind, data]) => kind === 'removed' && data.id === 's-claude'));
+});
+
+test('a close that CliDeck refuses is reported', async () => {
+  const { hub, api } = await setup();
+  api.closeSession = async () => false;
+  await assert.rejects(hub.closeSession('s-claude', 'Claude one'), /did not close/);
+});

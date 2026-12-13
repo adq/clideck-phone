@@ -55,6 +55,12 @@ function fakeApi(overrides = {}) {
         projectId: options.projectId, cols: options.cols, rows: options.rows });
       return { sessionId };
     },
+    async closeSession(id) {
+      calls.push(['closeSession', id]);
+      const before = api.sessions.length;
+      api.sessions = api.sessions.filter(row => row.sessionId !== id);
+      return api.sessions.length < before;
+    },
     async writeInput(...args) { calls.push(['writeInput', ...args]); return true; },
     calls,
     ...overrides.api,
