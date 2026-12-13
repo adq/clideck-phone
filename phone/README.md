@@ -38,6 +38,8 @@ The page listens only on `127.0.0.1`. Tailscale publishes it to your own devices
 
 Press **+ New session** at the top of the session list. Choose the agent (Claude Code, Codex or OpenCode), one of CliDeck's projects and, if you like, a name. Without one it gets a random name, as at the desk. The session starts in the project's folder and opens in Chat, ready for its first prompt.
 
+A Claude Code session started this way is given a first prompt, "Reply with the single word Ready and do nothing else.", typed into its terminal once its input box shows. CliDeck only treats a Claude Code session as ready after its first turn: until then, prompts from the phone, `clideck ask` from other sessions and monitors all wait. If the folder trust question shows first, answer it and the prompt follows. The plugin stops waiting after 90 seconds.
+
 The phone cannot choose any other folder: only projects set up in CliDeck are offered. A new session gets the terminal size of the desk session you used most recently, or 120 by 40, so it is laid out for the desk, not for the phone.
 
 ## Settings

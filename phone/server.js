@@ -71,6 +71,8 @@ async function activate(api) {
     api.log(`phone: live terminal is off: ${error.message}`);
     screens = null;
   }
+  // Lets the hub see when a session it started is ready for its first prompt.
+  hub.screenLines = id => screens ? screens.lines(id) : null;
   const syncScreens = () => {
     if (!screens) return;
     screens.retain(id => hub.isLive(id));

@@ -99,6 +99,12 @@ class Screens {
     for (const id of [...this.entries.keys()]) if (!keep(id)) this.forget(id);
   }
 
+  // The current text of a session's screen, or null when nothing has been seen.
+  lines(id) {
+    const entry = this.entries.get(id);
+    return entry ? entry.screen.lines() : null;
+  }
+
   view(entry) {
     return { lines: entry.screen.lines().slice(-this.sendLines), cols: entry.screen.cols };
   }

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Hub, hideNotices } = require('../phone/lib/hub');
+const { Hub, hideNotices, readyForInput } = require('../phone/lib/hub');
 const { tempStore, fakeApi, manualTimers } = require('./helpers');
 
 async function setup(options = {}) {
@@ -551,4 +551,51 @@ test('two unnamed starts at the same time get different names', async () => {
   assert.equal(names.length, 2);
   assert.notEqual(names[0], names[1]);
   assert.equal(hub.reserved.size, 0);
+});
+
+const RULE = '─'.repeat(40);
+const READY_SCREEN = ['▐▛ Claude Code', RULE, '❯ Try "refactor <filepath>"', RULE, '  ⏵⏵ auto mode on'];
+const TRUST_SCREEN = ['Do you trust the files in this folder?', '', '❯ 1. Yes, I trust this folder', '  2. No, exit'];
+
+test('the input box is recognised, and the folder trust question is not', () => {
+  assert.equal(readyForInput(READY_SCREEN), true);
+  assert.equal(readyForInput([RULE, '❯', RULE]), true);
+  assert.equal(readyForInput(TRUST_SCREEN), false);
+  assert.equal(readyForInput(['▐▛ Claude Code']), false);
+  assert.equal(readyForInput(null), false);
+});
+
+test('a Claude Code session started from the phone gets its first prompt once the input box shows', async () => {
+  const { hub, api, timers } = await setup();
+  let screen = TRUST_SCREEN;
+  hub.screenLines = () => screen;
+  const { id } = await hub.create({ provider: 'claude-code', projectId: 'p1' });
+  await timers.flush();
+  assert.equal(api.calls.some(([name]) => name === 'writeInput'), false);
+  screen = READY_SCREEN;
+  await timers.flush();
+  const typed = api.calls.filter(([name]) => name === 'writeInput').map(([, sessionId, data]) => [sessionId, data]);
+  assert.deepEqual(typed, [[id, 'Reply with the single word Ready and do nothing else.'], [id, '\r']]);
+});
+
+test('no first prompt for other agents, for a session that became ready, or after the time limit', async () => {
+  const { hub, api, timers, tick } = await setup();
+  hub.screenLines = () => READY_SCREEN;
+  await hub.create({ provider: 'codex', projectId: 'p1' });
+  await timers.flush();
+  assert.equal(api.calls.some(([name]) => name === 'writeInput'), false);
+
+  hub.screenLines = () => null;
+  const { id } = await hub.create({ provider: 'claude-code', projectId: 'p1' });
+  hub.event({ type: 'status', sessionId: id, state: 'idle' });
+  hub.screenLines = () => READY_SCREEN;
+  await timers.flush();
+  assert.equal(api.calls.some(([name]) => name === 'writeInput'), false);
+
+  hub.screenLines = () => null;
+  const late = await hub.create({ provider: 'claude-code', projectId: 'p1' });
+  tick(91 * 1000);
+  hub.screenLines = () => READY_SCREEN;
+  await timers.flush();
+  assert.equal(api.calls.some(([name, sessionId]) => name === 'writeInput' && sessionId === late.id), false);
 });

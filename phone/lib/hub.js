@@ -47,6 +47,22 @@ const MAX_NAME = 80;
 const ADJECTIVES = ['Blue', 'Amber', 'Coral', 'Sage', 'Golden', 'Silver', 'Crimson', 'Teal', 'Rose', 'Jade', 'Copper', 'Ivory', 'Mint', 'Violet', 'Slate', 'Rusty'];
 const ANIMALS = ['Panda', 'Falcon', 'Fox', 'Wolf', 'Owl', 'Tiger', 'Otter', 'Eagle', 'Dolphin', 'Lynx', 'Hawk', 'Raven', 'Heron', 'Panther', 'Crane', 'Bison'];
 const pick = (list, random) => list[Math.floor(random() * list.length) % list.length];
+// CliDeck only treats a Claude Code session as ready (for prompts from the phone,
+// clideck ask and monitors) after its first turn, so the phone gives each Claude
+// Code session it starts this first prompt, typed into the terminal.
+const FIRST_PROMPT = 'Reply with the single word Ready and do nothing else.';
+const FIRST_PROMPT_POLL_MS = 1000;
+const FIRST_PROMPT_LIMIT_MS = 90 * 1000;
+const ENTER_DELAY_MS = 300;
+// Claude Code's input box: a rule line, then the prompt line, which is empty or
+// shows a suggestion. A numbered choice (such as the folder trust question) is not it.
+function readyForInput(lines) {
+  const tail = (lines || []).slice(-15);
+  const at = tail.findLastIndex(line => /^\s*[❯›](?:\s|$)/u.test(line));
+  if (at < 1) return false;
+  if (/^\s*[❯›]\s*\d+\./u.test(tail[at])) return false;
+  return /^\s*─{10,}/u.test(tail[at - 1]);
+}
 // Status and menu events for a session not in the list yet are kept for when it arrives.
 const MAX_EARLY = 50;
 const notSubmitted = message => /^Session is unavailable|^Prompt was not accepted|^Prompt is invalid/.test(message);
@@ -57,6 +73,7 @@ class Hub {
   constructor(api, { store, onChange = () => {}, onAttention = () => {}, now = Date.now, timers = { setTimeout, clearTimeout }, random = Math.random }) {
     this.api = api; this.store = store; this.onChange = onChange; this.onAttention = onAttention;
     this.random = random;
+    this.screenLines = () => null; // set by the server: the plugin's copy of a session's screen
     this.reserved = new Set(); // generated names of sessions still being started
     this.early = new Map(); // session id -> { status, menu } events that came before the session was listed
     this.now = now; this.timers = timers;
@@ -239,6 +256,24 @@ class Hub {
     }
   }
 
+  // Types FIRST_PROMPT into a new Claude Code session once its input box shows,
+  // unless it has become ready some other way. Gives up after FIRST_PROMPT_LIMIT_MS.
+  sendFirstPrompt(id, startedAt = this.now()) {
+    if (this.closed) return;
+    const tracked = this.sessions.get(id);
+    if (tracked && (!tracked.live || tracked.status === 'idle' || tracked.status === 'working')) return;
+    if (this.now() - startedAt > FIRST_PROMPT_LIMIT_MS) { this.api.log?.(`phone: ${id} did not show its input box; no first prompt sent`); return; }
+    if (!tracked || tracked.prompt || !readyForInput(this.screenLines(id))) {
+      this.timers.setTimeout(() => this.sendFirstPrompt(id, startedAt), FIRST_PROMPT_POLL_MS);
+      return;
+    }
+    this.api.writeInput(id, FIRST_PROMPT)
+      .then(() => this.timers.setTimeout(() => {
+        this.api.writeInput(id, '\r').catch(error => this.api.log?.(`phone first prompt: ${error.message}`));
+      }, ENTER_DELAY_MS))
+      .catch(error => this.api.log?.(`phone first prompt: ${error.message}`));
+  }
+
   // Starts a session in one of CliDeck's projects. The folder always comes from
   // CliDeck's project list, never from the phone.
   // allowed() is checked again just before the session starts, because the
@@ -272,6 +307,7 @@ class Hub {
       if (!id) throw Error('Could not start the session.');
       // The session exists now. If the list cannot be read, the next refresh shows it.
       await this.sync();
+      if (provider === 'claude-code') this.sendFirstPrompt(String(id));
       return { id: String(id) };
     } finally { if (!label) this.reserved.delete(chosen); }
   }
@@ -548,4 +584,4 @@ class Hub {
   }
 }
 
-module.exports = { Hub, RECEIPT_PROVIDERS, PROMPT_PROVIDERS, snippet, hideNotices };
+module.exports = { readyForInput, Hub, RECEIPT_PROVIDERS, PROMPT_PROVIDERS, snippet, hideNotices };
