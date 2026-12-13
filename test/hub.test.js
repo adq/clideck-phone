@@ -658,3 +658,43 @@ test('Enter waits for the typed first prompt to show on screen', async () => {
   await timers.flush();
   assert.deepEqual(writes(api), [[id, FIRST], [id, '\r']]);
 });
+
+test('an approval question or a session not listed yet delays the first prompt rather than cancelling it', async () => {
+  const { hub, api, timers } = await setup();
+  hub.screenLines = () => null;
+  const { id } = await hub.create({ provider: 'claude-code', projectId: 'p1' });
+  hub.event(menu(id, 'Trust this folder?'));
+  hub.screenLines = typedScreen(api);
+  await timers.flush();
+  assert.deepEqual(writes(api), []);
+  hub.event({ type: 'menu', sessionId: id, choices: [] });
+  await timers.flush();
+  assert.deepEqual(writes(api), [[id, FIRST], [id, '\r']]);
+});
+
+test('a draft with more lines below the first prompt is not submitted', async () => {
+  const { hub, api, timers } = await setup();
+  hub.screenLines = () => api.calls.some(([name]) => name === 'writeInput')
+    ? ['▐▛ Claude Code', RULE, `❯ ${FIRST}`, '  and delete the build folder', RULE] : READY_SCREEN;
+  const { id } = await hub.create({ provider: 'claude-code', projectId: 'p1' });
+  await timers.flush();
+  assert.deepEqual(writes(api), [[id, FIRST]]);
+});
+
+test('a later reply still notifies if the first prompt was replaced or Enter failed', async () => {
+  const { hub, api, timers, attention } = await setup();
+  hub.screenLines = typedScreen(api);
+  const { id } = await hub.create({ provider: 'claude-code', projectId: 'p1' });
+  await timers.flush();
+  hub.event({ type: 'turn.user', sessionId: id, text: 'something else', at: 5 });
+  hub.event({ type: 'agent.final', sessionId: id, text: 'Done', at: 6 });
+  assert.equal(attention.filter(([kind]) => kind === 'reply').length, 1);
+
+  const write = api.writeInput;
+  api.writeInput = async (sessionId, data) => { if (data === '\r') throw Error('gone'); return write(sessionId, data); };
+  const second = await hub.create({ provider: 'claude-code', projectId: 'p1' });
+  await timers.flush();
+  await new Promise(resolve => setImmediate(resolve));
+  hub.event({ type: 'agent.final', sessionId: second.id, text: 'Done', at: 7 });
+  assert.equal(attention.filter(([kind]) => kind === 'reply').length, 2);
+});

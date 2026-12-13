@@ -54,12 +54,13 @@ const FIRST_PROMPT = 'Reply with the single word Ready and do nothing else.';
 const FIRST_PROMPT_POLL_MS = 1000;
 const FIRST_PROMPT_LIMIT_MS = 90 * 1000;
 const ENTER_DELAY_MS = 300;
-// The prompt line of Claude Code's input box on the visible screen: the line
-// after a rule line, starting with the prompt marker. Null when there is none.
+// The text of Claude Code's input box on the visible screen, when it is one
+// line between two rule lines and starts with the prompt marker. Null otherwise.
 function promptLine(lines) {
   const rows = (lines || []).filter(line => line.trim());
   const at = rows.findLastIndex(line => /^\s*[❯›](?:\s|$)/u.test(line));
-  return at >= 1 && /^\s*─{10,}/u.test(rows[at - 1]) ? rows[at].replace(/^\s*[❯›]\s?/u, '').trim() : null;
+  const rule = line => /^\s*─{10,}/u.test(line || '');
+  return at >= 1 && rule(rows[at - 1]) && rule(rows[at + 1]) ? rows[at].replace(/^\s*[❯›]\s?/u, '').trim() : null;
 }
 // Ready when the input box is empty or shows Claude Code's own suggestion
 // ('Try "…"'). Typed text, or a numbered choice such as the folder trust
@@ -265,17 +266,18 @@ class Hub {
   // unless it has become ready some other way. Gives up after FIRST_PROMPT_LIMIT_MS.
   sendFirstPrompt(id, deadline) {
     const log = error => this.api.log?.(`phone first prompt: ${error.message}`);
-    // Still waiting for its first turn, with nothing else on screen asking for input.
-    const waiting = () => {
+    // Over: past the deadline, stopped, or ready some other way. A session not
+    // listed yet, or showing a question such as folder trust, is waited for.
+    const over = () => {
       const tracked = this.sessions.get(id);
-      return !this.closed && this.now() < deadline && tracked?.live && !tracked.prompt
-        && tracked.status !== 'idle' && tracked.status !== 'working';
+      return this.closed || this.now() >= deadline || (tracked && (!tracked.live || tracked.status === 'idle' || tracked.status === 'working'));
     };
-    if (!waiting()) {
+    const waiting = () => !over() && Boolean(this.sessions.get(id)) && !this.sessions.get(id).prompt;
+    if (over()) {
       if (!this.closed && this.now() >= deadline) this.api.log?.(`phone: ${id} did not show its input box in time; no first prompt sent`);
       return;
     }
-    if (!readyForInput(this.screenLines(id))) {
+    if (!waiting() || !readyForInput(this.screenLines(id))) {
       this.timers.setTimeout(() => this.sendFirstPrompt(id, deadline), FIRST_PROMPT_POLL_MS);
       return;
     }
@@ -284,8 +286,9 @@ class Hub {
     const submit = (tries) => {
       const line = waiting() ? promptLine(this.screenLines(id)) : null;
       if (line === FIRST_PROMPT) {
-        this.sessions.get(id).priming = true;
-        this.api.writeInput(id, '\r').catch(log);
+        const tracked = this.sessions.get(id);
+        tracked.priming = true;
+        this.api.writeInput(id, '\r').catch(error => { tracked.priming = false; log(error); });
       } else if (line !== null && tries > 1 && (readyForInput(this.screenLines(id)) || FIRST_PROMPT.startsWith(line))) {
         this.timers.setTimeout(() => submit(tries - 1), ENTER_DELAY_MS);
       } else this.api.log?.(`phone: ${id} changed before its first prompt was submitted; left as typed`);
@@ -368,6 +371,8 @@ class Hub {
         }
       }
     } else if (event.type === 'turn.user') {
+      // Only the reply to the phone's own first prompt goes without a notification.
+      if (tracked.priming && String(event.text || '').trim() !== FIRST_PROMPT) tracked.priming = false;
       const text = tracked.provider === 'claude-code' ? hideNotices(event.text) : String(event.text || '');
       if (!text && tracked.provider === 'claude-code') return;
       tracked.last = { role: 'user', text: snippet(text) }; tracked.lastAt = Number(event.at) || this.now();
