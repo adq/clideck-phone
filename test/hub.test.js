@@ -102,11 +102,23 @@ test('Claude prompts use submitRequest, retry while busy with the same ID, and f
 
   hub.event({ type: 'session.reply', origin: 'plugin:phone', phase: 'turn.started', sessionId: 's-claude', requestId: 'req-00000001' });
   hub.event({ type: 'session.reply', origin: 'plugin:phone', phase: 'agent.update', sessionId: 's-claude', requestId: 'req-00000001', text: 'Running…' });
-  assert.equal(hub.get('s-claude').draft.text, 'Running…');
+  // Claude Code's in-progress text is read off the screen, so it is not shown.
+  assert.equal(hub.get('s-claude').draft, null);
   hub.event({ type: 'session.reply', origin: 'plugin:phone', phase: 'agent.final', sessionId: 's-claude', requestId: 'req-00000001', text: 'All green' });
   assert.equal(hub.get('s-claude').request.state, 'done');
   assert.equal(hub.get('s-claude').draft, null);
   assert.ok(api.calls.some(([name, id]) => name === 'releaseRequest' && id === 'req-00000001'));
+});
+
+test('Codex in-progress replies still show as a draft', async () => {
+  const sessions = [{ sessionId: 's-codex', provider: 'codex', name: 'Codex one', cwd: '/home/u/app', live: true, projectId: 'p1' }];
+  const { hub, timers, changes } = await setup({ api: { sessions } });
+  hub.submit('s-codex', 'req-00000009', 'tidy up');
+  await timers.flush();
+  assert.equal(hub.get('s-codex').request.state, 'sent');
+  hub.event({ type: 'session.reply', origin: 'plugin:phone', phase: 'agent.update', sessionId: 's-codex', requestId: 'req-00000009', text: 'Thinking it over' });
+  assert.equal(hub.get('s-codex').draft.text, 'Thinking it over');
+  assert.ok(changes.some(([kind, data]) => kind === 'draft' && data.text === 'Thinking it over'));
 });
 
 test('the same request ID never sends twice and cannot be reused for other text', async () => {

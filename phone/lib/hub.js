@@ -33,6 +33,9 @@ const hideNotices = text => {
 const NOTICE_TAIL = /^(?:(?!<task-notification>)[\s\S])*?<\/task-notification>[ \t]*(?:\r?\n|$)/;
 // Turns hidden this way still count against CliDeck's turn limit; read a few extra.
 const HIDDEN_TURN_ALLOWANCE = 6;
+// CliDeck reads Claude Code's in-progress reply off the terminal screen, so it
+// carries tool calls and their output. The phone shows "Working…" instead.
+const SCREEN_DRAFT_PROVIDERS = new Set(['claude-code']);
 const notSubmitted = message => /^Session is unavailable|^Prompt was not accepted|^Prompt is invalid/.test(message);
 
 // Tracks every CliDeck session and the phone's own prompt requests, answers
@@ -209,7 +212,7 @@ class Hub {
     if (!row) return;
     const phase = event.phase;
     if (phase === 'turn.started') this.setRequest(row, { state: 'working', message: '' });
-    else if (phase === 'agent.update' && tracked) {
+    else if (phase === 'agent.update' && tracked && !SCREEN_DRAFT_PROVIDERS.has(tracked.provider)) {
       tracked.draft = { requestId: row.id, text: String(event.text || '').slice(-8000) };
       this.onChange('draft', { sessionId: tracked.id, requestId: row.id, text: tracked.draft.text });
     } else if (phase === 'agent.final' || phase === 'turn.ended' || phase === 'request.acknowledged') {

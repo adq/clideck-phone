@@ -74,7 +74,7 @@ Set **Access** to **Trusted network, no pairing** only when the page is reachabl
 | --- | --- | --- |
 | Status and chat history | Yes | Yes |
 | Sending prompts | Through CliDeck's request receipts. A retry with the same request never sends twice. Stopped sessions are resumed. | Through CliDeck's prompt path. The session must be running. |
-| Live reply while it works | Yes, for prompts sent from the phone | No. The phone shows "Working…", then the final reply. |
+| Live reply while it works | Codex: yes, for prompts sent from the phone. Claude Code: no. The phone shows "Working…", then the final reply. | No. The phone shows "Working…", then the final reply. |
 | Approval prompts | Claude Code: answered from the phone. Codex: answered at the desk. | Answered at the desk unless the setting is on. |
 
 ### How a prompt is sent

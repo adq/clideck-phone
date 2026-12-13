@@ -76,9 +76,15 @@ function connect() {
   });
   source.addEventListener('session', (event) => {
     const row = JSON.parse(event.data);
-    const wasLive = state.sessions.get(row.id)?.live;
+    const before = state.sessions.get(row.id);
+    const wasLive = before?.live;
     state.sessions.set(row.id, row);
-    if (currentId() === row.id) { renderSessionDock(); if (wasLive !== row.live) { if (row.live) closeTerm(); renderTerm(true); } }
+    if (currentId() === row.id) {
+      renderSessionDock();
+      if (wasLive !== row.live) { if (row.live) closeTerm(); renderTerm(true); }
+      // The chat's "Working…" note follows the session's status and its request.
+      if (state.view === 'chat' && showsWorking(before) !== showsWorking(row)) renderChat(true);
+    }
     else if (!currentId()) renderList();
   });
   source.addEventListener('removed', (event) => {
@@ -101,8 +107,12 @@ function connect() {
   source.addEventListener('request', (event) => {
     const request = JSON.parse(event.data);
     const row = state.sessions.get(request.sessionId);
+    const wasWorking = showsWorking(row);
     if (row) row.request = request;
-    if (request.sessionId === currentId()) renderSessionDock();
+    if (request.sessionId === currentId()) {
+      renderSessionDock();
+      if (state.view === 'chat' && wasWorking !== showsWorking(row)) renderChat(true);
+    }
   });
 }
 
@@ -345,11 +355,16 @@ function renderChat(keepPosition) {
   }
   if (row?.draft?.text) {
     children.push(el('div', { class: 'msg draft' }, el('div', { class: 'label' }, 'Writing…'), ...richText(row.draft.text)));
-  } else if (row?.status === 'working') {
+  } else if (showsWorking(row)) {
     children.push(el('div', { class: 'note' }, 'Working…'));
   }
   chat.replaceChildren(...children);
   if (!keepPosition || atBottom) chat.scrollTop = chat.scrollHeight;
+}
+
+function showsWorking(row) {
+  if (!row?.live || row.status === 'needs-you') return false;
+  return row.status === 'working' || row.request?.state === 'working';
 }
 
 const REQUEST_TEXT = {
