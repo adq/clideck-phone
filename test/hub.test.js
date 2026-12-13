@@ -416,7 +416,8 @@ test('a new session copies the size of the latest desk-sized session, never a ph
   await hub.create({ provider: 'claude-code', projectId: 'p1' });
   const [, sent] = api.calls.find(([name]) => name === 'createSession');
   assert.equal(sent.cols, 150); assert.equal(sent.rows, 45);
-  assert.equal('name' in sent, false);
+  // Unnamed sessions get an "Adjective Animal" name, as at the desk.
+  assert.match(sent.name, /^[A-Z][a-z]+ [A-Z][a-z]+$/);
 });
 
 test('new sessions refuse unknown agents, unknown projects and long names, and explain a name clash', async () => {
@@ -493,4 +494,34 @@ test('refreshes run one at a time, and one asked for during a refresh runs after
   release();
   assert.deepEqual(await Promise.all([first, second, third]), [true, true, true]);
   assert.equal(reads, 2);
+});
+
+test('an unnamed session whose random name is taken tries another', async () => {
+  const { hub, api } = await setup();
+  api.createResults.push(Error('Could not create the session.'));
+  await hub.create({ provider: 'codex', projectId: 'p1' });
+  const sent = api.calls.filter(([name]) => name === 'createSession');
+  assert.equal(sent.length, 2);
+});
+
+test('status and menu events that arrive before a new session is listed are applied when it is', async () => {
+  const { hub, api, attention } = await setup();
+  hub.event({ type: 'status', sessionId: 's-late', state: 'idle' });
+  hub.event(menu('s-late', 'Trust this folder?'));
+  api.sessions.push({ sessionId: 's-late', provider: 'claude-code', name: 'Late', cwd: '/home/u/app', live: true, projectId: 'p1' });
+  await hub.refresh();
+  const row = hub.get('s-late');
+  assert.equal(row.status, 'needs-you');
+  assert.equal(row.prompt.context, 'Trust this folder?');
+  assert.ok(attention.some(([kind, data]) => kind === 'prompt' && data.id === 's-late'));
+  // Applied once only.
+  await hub.refresh();
+  assert.equal(hub.early.size, 0);
+});
+
+test('early events are kept for a bounded number of sessions', async () => {
+  const { hub } = await setup();
+  for (let index = 0; index < 60; index++) hub.event({ type: 'status', sessionId: `ghost-${index}`, state: 'working' });
+  assert.equal(hub.early.size, 50);
+  assert.equal(hub.early.has('ghost-0'), false);
 });

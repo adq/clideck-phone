@@ -43,13 +43,21 @@ const DESK_SIZE = { cols: 120, rows: 40 };
 // Narrower than this is a phone-sized terminal, not a desk one.
 const MIN_DESK_COLS = 80;
 const MAX_NAME = 80;
+// CliDeck's desk names an unnamed session "Adjective Animal"; the phone does the same.
+const ADJECTIVES = ['Blue', 'Amber', 'Coral', 'Sage', 'Golden', 'Silver', 'Crimson', 'Teal', 'Rose', 'Jade', 'Copper', 'Ivory', 'Mint', 'Violet', 'Slate', 'Rusty'];
+const ANIMALS = ['Panda', 'Falcon', 'Fox', 'Wolf', 'Owl', 'Tiger', 'Otter', 'Eagle', 'Dolphin', 'Lynx', 'Hawk', 'Raven', 'Heron', 'Panther', 'Crane', 'Bison'];
+const pick = (list, random) => list[Math.floor(random() * list.length) % list.length];
+// Status and menu events for a session not in the list yet are kept for when it arrives.
+const MAX_EARLY = 50;
 const notSubmitted = message => /^Session is unavailable|^Prompt was not accepted|^Prompt is invalid/.test(message);
 
 // Tracks every CliDeck session and the phone's own prompt requests, answers
 // approval prompts, and reports every change through onChange(kind, data).
 class Hub {
-  constructor(api, { store, onChange = () => {}, onAttention = () => {}, now = Date.now, timers = { setTimeout, clearTimeout } }) {
+  constructor(api, { store, onChange = () => {}, onAttention = () => {}, now = Date.now, timers = { setTimeout, clearTimeout }, random = Math.random }) {
     this.api = api; this.store = store; this.onChange = onChange; this.onAttention = onAttention;
+    this.random = random;
+    this.early = new Map(); // session id -> { status, menu } events that came before the session was listed
     this.now = now; this.timers = timers;
     this.sessions = new Map(); // id -> tracked session
     this.projects = [];
@@ -95,6 +103,12 @@ class Hub {
       else if (tracked.status === 'stopped') tracked.status = 'unknown';
       this.sessions.set(tracked.id, tracked);
       this.onChange('session', this.summary(tracked));
+      // A session that just started reports its first status before it is listed.
+      const early = this.early.get(tracked.id);
+      if (early) {
+        this.early.delete(tracked.id);
+        if (tracked.live) for (const event of [early.status, early.menu]) if (event) this.event(event);
+      }
     }
     for (const id of [...this.sessions.keys()]) if (!seen.has(id)) {
       this.sessions.delete(id);
@@ -229,14 +243,20 @@ class Hub {
     if (!project?.path) throw Error('Choose a project.');
     const label = String(name ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/g, ' ').trim();
     if (label.length > MAX_NAME) throw Error(`Names can be up to ${MAX_NAME} characters.`);
-    const options = { provider, projectId: project.id, cwd: String(project.path), ...(fresh ? this.deskSize() : DESK_SIZE), ...(label && { name: label }) };
+    const options = { provider, projectId: project.id, cwd: String(project.path), ...(fresh ? this.deskSize() : DESK_SIZE) };
     if (!allowed()) throw Object.assign(Error('Pairing is now required. Reload the page.'), { status: 401 });
     let snapshot;
-    try { snapshot = await this.api.createSession(options); }
-    catch (error) {
-      throw Error(label && /Could not create/.test(error.message)
-        ? `Could not start the session. Is the name "${label}" already used in ${project.name || 'this project'}?`
-        : error.message || 'Could not start the session.');
+    // An unnamed session gets a random name; if that name is taken, another is tried.
+    for (let attempt = 0; ; attempt++) {
+      const chosen = label || `${pick(ADJECTIVES, this.random)} ${pick(ANIMALS, this.random)}`;
+      try { snapshot = await this.api.createSession({ ...options, name: chosen }); break; }
+      catch (error) {
+        const clash = /Could not create/.test(error.message);
+        if (clash && !label && attempt < 4) continue;
+        throw Error(clash
+          ? `Could not start the session. Is the name "${chosen}" already used in ${project.name || 'this project'}?`
+          : error.message || 'Could not start the session.');
+      }
     }
     const id = snapshot?.sessionId || snapshot?.id;
     if (!id) throw Error('Could not start the session.');
@@ -251,7 +271,16 @@ class Hub {
     if (this.closed || !event || typeof event !== 'object') return;
     const tracked = this.sessions.get(event.sessionId);
     if (event.type === 'session.reply') return this.replyEvent(event, tracked);
-    if (!tracked) return;
+    if (!tracked) {
+      if ((event.type === 'status' || event.type === 'menu') && typeof event.sessionId === 'string') {
+        const early = this.early.get(event.sessionId) || {};
+        early[event.type] = event;
+        this.early.delete(event.sessionId);
+        this.early.set(event.sessionId, early);
+        if (this.early.size > MAX_EARLY) this.early.delete(this.early.keys().next().value);
+      }
+      return;
+    }
     if (event.type === 'status') {
       if (event.state === 'working' || event.state === 'idle') tracked.status = event.state;
       if (event.state === 'working') { tracked.lastAt = this.now(); tracked.answeredKey = null; }

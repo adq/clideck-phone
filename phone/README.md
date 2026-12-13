@@ -36,7 +36,7 @@ The page listens only on `127.0.0.1`. Tailscale publishes it to your own devices
 
 ## Starting a session from the phone
 
-Press **+ New session** at the top of the session list. Choose the agent (Claude Code, Codex or OpenCode), one of CliDeck's projects and, if you like, a name. The session starts in the project's folder and opens in Chat, ready for its first prompt.
+Press **+ New session** at the top of the session list. Choose the agent (Claude Code, Codex or OpenCode), one of CliDeck's projects and, if you like, a name. Without one it gets a random name, as at the desk. The session starts in the project's folder and opens in Chat, ready for its first prompt.
 
 The phone cannot choose any other folder: only projects set up in CliDeck are offered. A new session gets the terminal size of the desk session you used most recently, or 120 by 40, so it is laid out for the desk, not for the phone.
 

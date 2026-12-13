@@ -437,7 +437,8 @@ function renderSessionDock() {
   if (!id || !dock) return;
   const row = state.sessions.get(id);
   if (!row) { dock.replaceChildren(el('div', { class: 'status-line warn' }, 'This session no longer exists.')); return; }
-  if (!$('#dock-status')) return;
+  // The session can arrive after the page opened it (just started from the phone): put the dock back.
+  if (!$('#dock-status')) dock.replaceChildren(el('div', { id: 'dock-status' }), el('div', { id: 'composer' }));
   $('#title-text').textContent = row.name;
   $('#subtitle').textContent = `${row.agent} · ${row.project?.name || ''} · ${STATUS_TEXT[row.status]}`;
   const parts = [];
