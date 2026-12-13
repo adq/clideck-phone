@@ -458,3 +458,39 @@ test('the size is read fresh when a session starts', async () => {
   await hub.create({ provider: 'codex', projectId: 'p1' });
   assert.equal(api.calls.find(([name]) => name === 'createSession')[1].cols, 120);
 });
+
+test('numeric project IDs from CliDeck match the strings the phone sends back', async () => {
+  const { hub, api } = await setup();
+  api.projects = [{ id: 7, name: 'Seven', path: '/home/u/seven' }];
+  const options = await hub.createOptions();
+  assert.deepEqual(options.projects, [{ id: '7', name: 'Seven' }]);
+  await hub.create({ provider: 'codex', projectId: '7' });
+  const [, sent] = api.calls.find(([name]) => name === 'createSession');
+  assert.equal(sent.projectId, 7); assert.equal(sent.cwd, '/home/u/seven');
+});
+
+test('if sizes cannot be read fresh, a new session gets the default desk size', async () => {
+  const { hub, api } = await setup({ api: { sessions: [
+    { sessionId: 'desk', provider: 'claude-code', name: 'Desk', cwd: '/home/u/app', live: true, projectId: 'p1', cols: 150, rows: 45 },
+  ] } });
+  const getSessions = api.getSessions;
+  api.getSessions = async () => { throw Error('busy'); };
+  await hub.create({ provider: 'codex', projectId: 'p1' });
+  api.getSessions = getSessions;
+  const [, sent] = api.calls.find(([name]) => name === 'createSession');
+  assert.equal(sent.cols, 120); assert.equal(sent.rows, 40);
+});
+
+test('refreshes run one at a time, and one asked for during a refresh runs after it', async () => {
+  const { hub, api } = await setup();
+  let reads = 0, release;
+  const getSessions = api.getSessions;
+  api.getSessions = async () => { reads += 1; if (reads === 1) await new Promise(resolve => { release = resolve; }); return getSessions(); };
+  const first = hub.sync();
+  await new Promise(resolve => setImmediate(resolve));
+  const second = hub.sync(), third = hub.sync();
+  assert.equal(reads, 1);
+  release();
+  assert.deepEqual(await Promise.all([first, second, third]), [true, true, true]);
+  assert.equal(reads, 2);
+});

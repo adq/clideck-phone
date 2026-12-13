@@ -79,6 +79,8 @@ function connect() {
     const before = state.sessions.get(row.id);
     const wasLive = before?.live;
     state.sessions.set(row.id, row);
+    // A session opened before its row arrived (just started from the phone) is drawn in full.
+    if (currentId() === row.id && !before) { render(); if (state.view === 'terminal') openTerm(row.id); return; }
     if (currentId() === row.id) {
       renderSessionDock();
       if (wasLive !== row.live) { if (row.live) closeTerm(); renderTerm(true); }
@@ -265,10 +267,12 @@ async function renderNew() {
   $('#view').replaceChildren(el('div', { class: 'empty' }, 'Loading…'));
   let options;
   try { options = await api('/api/new-session'); }
-  catch (error) { if (current()) $('#view').replaceChildren(el('div', { class: 'empty' }, error.message)); return; }
+  // On an error or an empty list, the next live update tries again.
+  catch (error) { if (current()) { $('#view').replaceChildren(el('div', { class: 'empty' }, error.message)); state.newForm = null; } return; }
   if (!current()) return;
   if (!options.projects?.length) {
     $('#view').replaceChildren(el('div', { class: 'empty' }, 'CliDeck has no projects yet. Add one at the desk first.'));
+    state.newForm = null;
     return;
   }
   const last = { agent: stored('new-agent'), project: stored('new-project') };
@@ -281,16 +285,19 @@ async function renderNew() {
   const project = select('Project', options.projects, last.project);
   const name = el('input', { type: 'text', maxlength: '80', placeholder: 'Name (optional)', 'aria-label': 'Name', autocomplete: 'off' });
   const error = el('div', { class: 'error', role: 'alert' });
-  const button = el('button', { class: 'primary', type: 'submit' }, 'Start session');
+  // One start at a time for the whole page, even if the form is left and reopened.
+  const button = el('button', { class: 'primary', type: 'submit', disabled: state.starting }, state.starting ? 'Starting…' : 'Start session');
   const form = el('form', { class: 'new', onsubmit: async (event) => {
     event.preventDefault();
-    button.disabled = true; error.textContent = '';
+    if (state.starting) return;
+    state.starting = true; button.disabled = true; error.textContent = '';
     try {
       const data = await api('/api/sessions', { provider: agent.value, projectId: project.value, name: name.value });
       store('new-agent', agent.value); store('new-project', project.value);
-      state.view = 'chat'; store('view', 'chat');
-      location.replace(`#/s/${data.session.id}`);
-    } catch (failure) { error.textContent = failure.message; button.disabled = false; }
+      // If the form was left meanwhile, the new session just appears in the list.
+      if (current()) { state.view = 'chat'; store('view', 'chat'); location.replace(`#/s/${data.session.id}`); }
+    } catch (failure) { if (current()) error.textContent = failure.message; }
+    finally { state.starting = false; button.disabled = false; button.textContent = 'Start session'; }
   } },
   el('label', {}, 'Agent', agent),
   el('label', {}, 'Project', project),

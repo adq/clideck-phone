@@ -79,16 +79,9 @@ async function activate(api) {
   // Several lifecycle events can arrive together; one refresh covers them. An
   // event during a refresh queues one more, so a session created after the
   // snapshot was taken is never missed.
-  let refreshing = false, again = false;
-  const refresh = async () => {
-    if (refreshing) { again = true; return; }
-    refreshing = true;
-    try {
-      do { again = false; await hub.refresh().catch(error => api.log(`phone refresh: ${error.message}`)); } while (again);
-      // Only after the last pass: an earlier pass may predate a session that just started.
-      syncScreens();
-    } finally { refreshing = false; }
-  };
+  // The hub runs one refresh at a time and queues one more for an event that
+  // arrives during it; sessions started from the phone share the same queue.
+  const refresh = async () => { await hub.sync(); syncScreens(); };
   api.onEvent(['session.created', 'session.closed', 'config'], () => { refresh(); });
   api.onEvent('user.notice', notice => {
     if (notice.origin === `plugin:${api.id}` || api.getSetting('push-notices') === false) return;

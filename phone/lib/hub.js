@@ -102,6 +102,25 @@ class Hub {
     }
   }
 
+  // One refresh at a time. A call during a refresh queues one more pass, so a
+  // session created after a pass read the list is never missed. Resolves true
+  // when the last pass read CliDeck's lists.
+  sync() {
+    if (this.syncing) { this.syncAgain = true; return this.syncing; }
+    this.syncing = (async () => {
+      let ok = false;
+      try {
+        do {
+          this.syncAgain = false;
+          try { await this.refresh(); ok = true; }
+          catch (error) { ok = false; this.api.log?.(`phone refresh: ${error.message}`); }
+        } while (this.syncAgain);
+      } finally { this.syncing = null; }
+      return ok;
+    })();
+    return this.syncing;
+  }
+
   async seedLastMessages() {
     const list = [...this.sessions.values()].filter(row => !row.last).slice(0, 100);
     for (const tracked of list) {
@@ -201,15 +220,16 @@ class Hub {
   async create({ provider, projectId, name } = {}, { allowed = () => true } = {}) {
     if (typeof this.api.createSession !== 'function') throw Error('Starting sessions needs a newer CliDeck.');
     if (!CREATE_PROVIDERS.includes(provider)) throw Error('Choose an agent.');
+    // Sizes are only as fresh as the last refresh (CliDeck does not report
+    // resizes), and the refresh also rereads the projects.
+    const fresh = await this.sync();
     const projects = await this.api.getProjects();
     this.projects = Array.isArray(projects) ? projects : [];
-    const project = this.projects.find(row => row?.id && row.id === projectId);
+    const project = this.projects.find(row => row?.id && String(row.id) === String(projectId));
     if (!project?.path) throw Error('Choose a project.');
     const label = String(name ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/g, ' ').trim();
     if (label.length > MAX_NAME) throw Error(`Names can be up to ${MAX_NAME} characters.`);
-    // Sizes are only as fresh as the last refresh; CliDeck does not report resizes.
-    try { await this.refresh(); } catch {}
-    const options = { provider, projectId: project.id, cwd: String(project.path), ...this.deskSize(), ...(label && { name: label }) };
+    const options = { provider, projectId: project.id, cwd: String(project.path), ...(fresh ? this.deskSize() : DESK_SIZE), ...(label && { name: label }) };
     if (!allowed()) throw Object.assign(Error('Pairing is now required. Reload the page.'), { status: 401 });
     let snapshot;
     try { snapshot = await this.api.createSession(options); }
@@ -221,7 +241,7 @@ class Hub {
     const id = snapshot?.sessionId || snapshot?.id;
     if (!id) throw Error('Could not start the session.');
     // The session exists now. If the list cannot be read, the next refresh shows it.
-    try { await this.refresh(); } catch {}
+    await this.sync();
     return { id: String(id) };
   }
 
