@@ -554,7 +554,7 @@ test('two unnamed starts at the same time get different names', async () => {
 });
 
 const RULE = '─'.repeat(40);
-const FIRST = 'Reply with the single word Ready and do nothing else.';
+const FIRST = 'hi';
 const box = text => ['▐▛ Claude Code', RULE, `❯ ${text}`, RULE, '  ⏵⏵ auto mode on'];
 const READY_SCREEN = box('Try "refactor <filepath>"');
 const TRUST_SCREEN = ['Do you trust the files in this folder?', '', '❯ 1. Yes, I trust this folder', '  2. No, exit'];

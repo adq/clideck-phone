@@ -50,7 +50,7 @@ const pick = (list, random) => list[Math.floor(random() * list.length) % list.le
 // CliDeck only treats a Claude Code session as ready (for prompts from the phone,
 // clideck ask and monitors) after its first turn, so the phone gives each Claude
 // Code session it starts this first prompt, typed into the terminal.
-const FIRST_PROMPT = 'Reply with the single word Ready and do nothing else.';
+const FIRST_PROMPT = 'hi';
 const FIRST_PROMPT_POLL_MS = 1000;
 const FIRST_PROMPT_LIMIT_MS = 90 * 1000;
 const ENTER_DELAY_MS = 300;
