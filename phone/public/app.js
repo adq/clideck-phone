@@ -348,11 +348,21 @@ function renderTabs() {
   tabs.replaceChildren(
     el('button', { class: terminal ? '' : 'on', 'aria-pressed': String(!terminal), onclick: () => setView('chat') }, 'Chat'),
     el('button', { class: terminal ? 'on' : '', 'aria-pressed': String(terminal), onclick: () => setView('terminal') }, 'Terminal'),
+    terminal ? el('button', { class: 'esc', 'aria-label': 'Press Esc in the terminal', onclick: () => pressEscape(id) }, 'Esc') : '',
     terminal ? el('button', { class: `wrap${state.wrap ? ' on' : ''}`, 'aria-pressed': String(state.wrap), onclick: () => {
       state.wrap = !state.wrap; store('wrap', state.wrap ? '1' : '0'); renderTabs(); renderTerm(true);
     } }, 'Wrap') : '');
   $('#chat').hidden = terminal;
   $('#term').hidden = !terminal;
+}
+
+// Esc cancels a question the phone cannot answer. While the agent works it
+// interrupts the agent, so that needs a confirmation.
+async function pressEscape(id) {
+  const row = state.sessions.get(id);
+  if (row?.status === 'working' && !confirm(`${row.name} is working. Press Esc anyway? This interrupts it, unless it is waiting on a question.`)) return;
+  try { await api(`/api/sessions/${id}/key`, { key: 'escape' }); toast('Esc pressed.'); }
+  catch (error) { toast(error.message); }
 }
 
 function openTerm(id) {

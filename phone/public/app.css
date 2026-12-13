@@ -111,7 +111,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .tabs { display: flex; gap: 6px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--rule); }
 .tabs button { border: 1px solid var(--rule); background: none; border-radius: 8px; padding: 5px 12px; font-size: 14px; }
 .tabs button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-.tabs .wrap { margin-left: auto; }
+.tabs .esc { margin-left: auto; }
 .term { flex: 1; overflow: auto; padding: 8px 10px; }
 .term pre { margin: 0; font: 11px/1.35 var(--mono); white-space: pre; width: max-content; min-width: 100%; }
 .term pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; width: auto; }

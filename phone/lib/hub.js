@@ -43,6 +43,8 @@ const DESK_SIZE = { cols: 120, rows: 40 };
 // Narrower than this is a phone-sized terminal, not a desk one.
 const MIN_DESK_COLS = 80;
 const MAX_NAME = 80;
+// Keys the phone can press in a terminal.
+const KEYS = { escape: '\x1b' };
 // CliDeck's desk names an unnamed session "Adjective Animal"; the phone does the same.
 const ADJECTIVES = ['Blue', 'Amber', 'Coral', 'Sage', 'Golden', 'Silver', 'Crimson', 'Teal', 'Rose', 'Jade', 'Copper', 'Ivory', 'Mint', 'Violet', 'Slate', 'Rusty'];
 const ANIMALS = ['Panda', 'Falcon', 'Fox', 'Wolf', 'Owl', 'Tiger', 'Otter', 'Eagle', 'Dolphin', 'Lynx', 'Hawk', 'Raven', 'Heron', 'Panther', 'Crane', 'Bison'];
@@ -412,6 +414,16 @@ class Hub {
   // ---- approval prompts ---------------------------------------------------
 
   // Types the chosen number only if the same prompt is still showing.
+  // Presses a key in a running session's terminal, as if typed at the desk.
+  // Esc cancels a question the phone cannot answer, or interrupts a working agent.
+  async pressKey(sessionId, key) {
+    const data = KEYS[key];
+    if (!data) throw Error('That key is not available.');
+    if (!this.isLive(sessionId)) throw Error('The session is not running.');
+    await this.api.writeInput(sessionId, data);
+    return { ok: true };
+  }
+
   async choose(sessionId, promptId, value) {
     const tracked = this.sessions.get(sessionId);
     if (!tracked) return { ok: false, code: 'gone', message: 'Session no longer exists.' };

@@ -42,6 +42,10 @@ A Claude Code session started this way is given a first prompt, "hi", typed into
 
 The phone cannot choose any other folder: only projects set up in CliDeck are offered. A new session gets the terminal size of the desk session you used most recently, or 120 by 40, so it is laid out for the desk, not for the phone.
 
+## Pressing Esc
+
+The Terminal tab has an **Esc** button. It presses Esc in the session's terminal, as if typed at the desk. Use it to cancel a question the phone shows no answer card for, such as Claude Code's tick-box questions: once the question is gone, a message you sent from the phone is delivered. While the agent is working, Esc interrupts it, so the phone asks first.
+
 ## Settings
 
 | Setting | Default | What it does |

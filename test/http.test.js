@@ -323,3 +323,13 @@ test('the phone can list start options and start a session; cross-site starts ar
   assert.equal(ctx.hub.get(session.id).name, 'From phone');
   assert.equal(ctx.api.calls.filter(([name]) => name === 'createSession').length, 1);
 });
+
+test('the phone can press Esc in a session; cross-site presses are refused', async t => {
+  const ctx = await serve(); t.after(() => ctx.server.close());
+  const { headers, cookie } = await paired(ctx);
+  const evil = await ctx.post('/api/sessions/s-claude/key', { key: 'escape' }, { 'Content-Type': 'application/json', Origin: 'https://evil.example', Cookie: cookie });
+  assert.equal(evil.status, 403);
+  assert.equal((await ctx.post('/api/sessions/s-claude/key', { key: 'escape' }, headers)).status, 200);
+  assert.equal((await ctx.post('/api/sessions/s-dorm/key', { key: 'escape' }, headers)).status, 409);
+  assert.deepEqual(ctx.api.calls.filter(([name]) => name === 'writeInput'), [['writeInput', 's-claude', '\x1b']]);
+});

@@ -698,3 +698,12 @@ test('a later reply still notifies if the first prompt was replaced or Enter fai
   hub.event({ type: 'agent.final', sessionId: second.id, text: 'Done', at: 7 });
   assert.equal(attention.filter(([kind]) => kind === 'reply').length, 2);
 });
+
+test('Esc can be pressed in a running session only, and no other key', async () => {
+  const { hub, api } = await setup();
+  assert.deepEqual(await hub.pressKey('s-claude', 'escape'), { ok: true });
+  assert.deepEqual(api.calls.filter(([name]) => name === 'writeInput'), [['writeInput', 's-claude', '\x1b']]);
+  await assert.rejects(hub.pressKey('s-dorm', 'escape'), /not running/);
+  await assert.rejects(hub.pressKey('s-claude', 'enter'), /not available/);
+  assert.equal(api.calls.filter(([name]) => name === 'writeInput').length, 1);
+});
