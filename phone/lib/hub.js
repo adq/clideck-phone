@@ -209,7 +209,9 @@ class Hub {
   replyEvent(event, tracked) {
     if (event.origin !== `plugin:${this.api.id}`) return;
     const row = this.requests.find(value => value.id === event.requestId && value.sessionId === event.sessionId);
-    if (!row) return;
+    // CliDeck sends turn.ended after every agent.final, with a "no text reply"
+    // reason; once the reply is in, later events for the request change nothing.
+    if (!row || row.state === 'done') return;
     const phase = event.phase;
     if (phase === 'turn.started') this.setRequest(row, { state: 'working', message: '' });
     else if (phase === 'agent.update' && tracked && !SCREEN_DRAFT_PROVIDERS.has(tracked.provider)) {

@@ -107,7 +107,11 @@ test('Claude prompts use submitRequest, retry while busy with the same ID, and f
   hub.event({ type: 'session.reply', origin: 'plugin:phone', phase: 'agent.final', sessionId: 's-claude', requestId: 'req-00000001', text: 'All green' });
   assert.equal(hub.get('s-claude').request.state, 'done');
   assert.equal(hub.get('s-claude').draft, null);
-  assert.ok(api.calls.some(([name, id]) => name === 'releaseRequest' && id === 'req-00000001'));
+  // CliDeck follows every agent.final with turn.ended; it must not overwrite the outcome.
+  hub.event({ type: 'session.reply', origin: 'plugin:phone', phase: 'turn.ended', sessionId: 's-claude', requestId: 'req-00000001', reason: 'The turn ended without a text reply.' });
+  assert.equal(hub.get('s-claude').request.state, 'done');
+  assert.equal(hub.get('s-claude').request.message, '');
+  assert.equal(api.calls.filter(([name, id]) => name === 'releaseRequest' && id === 'req-00000001').length, 1);
 });
 
 test('Codex in-progress replies still show as a draft', async () => {
@@ -119,6 +123,16 @@ test('Codex in-progress replies still show as a draft', async () => {
   hub.event({ type: 'session.reply', origin: 'plugin:phone', phase: 'agent.update', sessionId: 's-codex', requestId: 'req-00000009', text: 'Thinking it over' });
   assert.equal(hub.get('s-codex').draft.text, 'Thinking it over');
   assert.ok(changes.some(([kind, data]) => kind === 'draft' && data.text === 'Thinking it over'));
+});
+
+test('a turn that ends with no reply says so', async () => {
+  const { hub, timers } = await setup();
+  hub.submit('s-claude', 'req-00000003', 'do nothing');
+  await timers.flush();
+  hub.event({ type: 'session.reply', origin: 'plugin:phone', phase: 'turn.started', sessionId: 's-claude', requestId: 'req-00000003' });
+  hub.event({ type: 'session.reply', origin: 'plugin:phone', phase: 'turn.ended', sessionId: 's-claude', requestId: 'req-00000003', reason: 'The turn ended without a text reply.' });
+  assert.equal(hub.get('s-claude').request.state, 'done');
+  assert.equal(hub.get('s-claude').request.message, 'The turn ended without a text reply.');
 });
 
 test('the same request ID never sends twice and cannot be reused for other text', async () => {
