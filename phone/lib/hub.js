@@ -189,14 +189,16 @@ class Hub {
   // started from the phone is laid out for the desk, never for the phone.
   deskSize() {
     const rows = [...this.sessions.values()]
-      .filter(row => row.live && row.cols >= MIN_DESK_COLS && row.rows > 0)
+      .filter(row => row.live && row.cols >= MIN_DESK_COLS && row.rows >= 5)
       .sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
     return rows.length ? { cols: Math.min(rows[0].cols, 1000), rows: Math.min(rows[0].rows, 500) } : DESK_SIZE;
   }
 
   // Starts a session in one of CliDeck's projects. The folder always comes from
   // CliDeck's project list, never from the phone.
-  async create({ provider, projectId, name } = {}) {
+  // allowed() is checked again just before the session starts, because the
+  // phone's access can change while the project list is read.
+  async create({ provider, projectId, name } = {}, { allowed = () => true } = {}) {
     if (typeof this.api.createSession !== 'function') throw Error('Starting sessions needs a newer CliDeck.');
     if (!CREATE_PROVIDERS.includes(provider)) throw Error('Choose an agent.');
     const projects = await this.api.getProjects();
@@ -205,7 +207,10 @@ class Hub {
     if (!project?.path) throw Error('Choose a project.');
     const label = String(name ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/g, ' ').trim();
     if (label.length > MAX_NAME) throw Error(`Names can be up to ${MAX_NAME} characters.`);
+    // Sizes are only as fresh as the last refresh; CliDeck does not report resizes.
+    try { await this.refresh(); } catch {}
     const options = { provider, projectId: project.id, cwd: String(project.path), ...this.deskSize(), ...(label && { name: label }) };
+    if (!allowed()) throw Object.assign(Error('Pairing is now required. Reload the page.'), { status: 401 });
     let snapshot;
     try { snapshot = await this.api.createSession(options); }
     catch (error) {
@@ -215,7 +220,8 @@ class Hub {
     }
     const id = snapshot?.sessionId || snapshot?.id;
     if (!id) throw Error('Could not start the session.');
-    await this.refresh();
+    // The session exists now. If the list cannot be read, the next refresh shows it.
+    try { await this.refresh(); } catch {}
     return { id: String(id) };
   }
 

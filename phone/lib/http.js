@@ -208,8 +208,9 @@ class PhoneServer {
     }
     if (path === '/api/sessions' && req.method === 'POST') {
       const body = await readBody();
-      try { return sendJson(res, 200, { session: await this.hub.create(body || {}) }); }
-      catch (error) { return sendJson(res, 409, { error: error.message }); }
+      const allowed = () => pairing || (!this.requirePairing() && this.pairingEpoch === epoch);
+      try { return sendJson(res, 200, { session: await this.hub.create(body || {}, { allowed }) }); }
+      catch (error) { return sendJson(res, error.status || 409, { error: error.message }); }
     }
 
     const match = /^\/api\/sessions\/([a-zA-Z0-9-]{1,100})\/(turns|screen|prompt|choose|clear)$/.exec(path);

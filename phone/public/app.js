@@ -182,9 +182,11 @@ function render() {
   const id = currentId();
   $('#back').hidden = !(id || isNewPage()) || !state.paired;
   $('#menu-button').hidden = !state.paired;
+  // The new-session form is built once per visit, so live updates do not reset it.
+  if (!isNewPage() || !state.paired) state.newForm = null;
   if (!state.paired) return renderPair();
   if (id) return renderSession(id);
-  if (isNewPage()) return renderNew();
+  if (isNewPage()) return state.newForm ? undefined : renderNew();
   return renderList();
 }
 
@@ -255,13 +257,16 @@ function renderList() {
 // ---- new session ------------------------------------------------------------
 
 async function renderNew() {
+  const visit = {};
+  state.newForm = visit;
+  const current = () => state.paired && isNewPage() && state.newForm === visit;
   $('#title-text').textContent = 'New session'; $('#subtitle').textContent = '';
   document.title = 'New session · CliDeck';
   $('#view').replaceChildren(el('div', { class: 'empty' }, 'Loading…'));
   let options;
   try { options = await api('/api/new-session'); }
-  catch (error) { if (isNewPage()) $('#view').replaceChildren(el('div', { class: 'empty' }, error.message)); return; }
-  if (!isNewPage()) return;
+  catch (error) { if (current()) $('#view').replaceChildren(el('div', { class: 'empty' }, error.message)); return; }
+  if (!current()) return;
   if (!options.projects?.length) {
     $('#view').replaceChildren(el('div', { class: 'empty' }, 'CliDeck has no projects yet. Add one at the desk first.'));
     return;

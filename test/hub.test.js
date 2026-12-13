@@ -430,3 +430,31 @@ test('new sessions refuse unknown agents, unknown projects and long names, and e
   api.createResults.push(Error('Could not create the session.'));
   await assert.rejects(hub.create({ provider: 'codex', projectId: 'p1', name: 'Dup' }), /name "Dup" already used in App/);
 });
+
+test('a started session is reported even if the session list cannot be read afterwards', async () => {
+  const { hub, api } = await setup();
+  const getSessions = api.getSessions;
+  api.createSession = async options => { api.calls.push(['createSession', options]); api.getSessions = async () => { throw Error('busy'); }; return { sessionId: 's-made' }; };
+  assert.deepEqual(await hub.create({ provider: 'codex', projectId: 'p1' }), { id: 's-made' });
+  api.getSessions = getSessions;
+});
+
+test('a session is not started if access changed meanwhile, and squashed or narrow sessions do not set the size', async () => {
+  const { hub, api } = await setup({ api: { sessions: [
+    { sessionId: 'flat', provider: 'claude-code', name: 'Flat', cwd: '/home/u/app', live: true, projectId: 'p1', cols: 200, rows: 3, lastAgentAt: 30 },
+  ] } });
+  await assert.rejects(hub.create({ provider: 'codex', projectId: 'p1' }, { allowed: () => false }), error => error.status === 401);
+  assert.equal(api.calls.some(([name]) => name === 'createSession'), false);
+  await hub.create({ provider: 'codex', projectId: 'p1' });
+  const [, sent] = api.calls.find(([name]) => name === 'createSession');
+  assert.equal(sent.cols, 120); assert.equal(sent.rows, 40);
+});
+
+test('the size is read fresh when a session starts', async () => {
+  const { hub, api } = await setup({ api: { sessions: [
+    { sessionId: 'desk', provider: 'claude-code', name: 'Desk', cwd: '/home/u/app', live: true, projectId: 'p1', cols: 150, rows: 45 },
+  ] } });
+  api.sessions[0].cols = 40;
+  await hub.create({ provider: 'codex', projectId: 'p1' });
+  assert.equal(api.calls.find(([name]) => name === 'createSession')[1].cols, 120);
+});
