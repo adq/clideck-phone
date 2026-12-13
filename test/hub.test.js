@@ -708,7 +708,9 @@ test('Esc: running sessions only, only the escape key, confirmation unless idle,
   assert.deepEqual(await hub.pressKey('s-claude', 'escape', { confirmed: true }), { ok: true });
   hub.event({ type: 'status', sessionId: 's-claude', state: 'idle' });
   assert.deepEqual(await hub.pressKey('s-claude', 'escape'), { ok: true });
-  // A question the phone can answer: no confirmation needed.
+  // While working it asks; a question the phone can answer needs no confirmation.
+  hub.event({ type: 'status', sessionId: 's-claude', state: 'working' });
+  assert.match((await hub.pressKey('s-claude', 'escape')).confirm, /Press Esc anyway/);
   hub.event(menu('s-claude'));
   assert.deepEqual(await hub.pressKey('s-claude', 'escape'), { ok: true });
   assert.deepEqual(pressed(), [['s-claude', '\x1b'], ['s-claude', '\x1b'], ['s-claude', '\x1b']]);
