@@ -542,3 +542,13 @@ test('early events are kept for a bounded number of sessions', async () => {
   assert.equal(hub.early.size, 50);
   assert.equal(hub.early.has('ghost-0'), false);
 });
+
+test('two unnamed starts at the same time get different names', async () => {
+  const { hub, api } = await setup();
+  hub.random = () => 0;
+  await Promise.all([hub.create({ provider: 'codex', projectId: 'p1' }), hub.create({ provider: 'codex', projectId: 'p1' })]);
+  const names = api.calls.filter(([name]) => name === 'createSession').map(([, sent]) => sent.name);
+  assert.equal(names.length, 2);
+  assert.notEqual(names[0], names[1]);
+  assert.equal(hub.reserved.size, 0);
+});

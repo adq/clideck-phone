@@ -57,6 +57,7 @@ class Hub {
   constructor(api, { store, onChange = () => {}, onAttention = () => {}, now = Date.now, timers = { setTimeout, clearTimeout }, random = Math.random }) {
     this.api = api; this.store = store; this.onChange = onChange; this.onAttention = onAttention;
     this.random = random;
+    this.reserved = new Set(); // generated names of sessions still being started
     this.early = new Map(); // session id -> { status, menu } events that came before the session was listed
     this.now = now; this.timers = timers;
     this.sessions = new Map(); // id -> tracked session
@@ -229,7 +230,7 @@ class Hub {
 
   // A random "Adjective Animal" name that no listed session uses, as the desk gives.
   freeName() {
-    const used = new Set([...this.sessions.values()].map(row => row.name));
+    const used = new Set([...this.sessions.values()].map(row => row.name).concat([...this.reserved]));
     const names = ADJECTIVES.flatMap(adjective => ANIMALS.map(animal => `${adjective} ${animal}`)).filter(name => !used.has(name));
     if (names.length) return names[Math.floor(this.random() * names.length) % names.length];
     for (let number = 2; ; number++) {
@@ -258,17 +259,21 @@ class Hub {
     if (!allowed()) throw Object.assign(Error('Pairing is now required. Reload the page.'), { status: 401 });
     let snapshot;
     const chosen = label || this.freeName();
-    try { snapshot = await this.api.createSession({ ...options, name: chosen }); }
-    catch (error) {
-      throw Error(label && /Could not create/.test(error.message)
-        ? `Could not start the session. Is the name "${label}" already used in ${project.name || 'this project'}?`
-        : error.message || 'Could not start the session.');
-    }
-    const id = snapshot?.sessionId || snapshot?.id;
-    if (!id) throw Error('Could not start the session.');
-    // The session exists now. If the list cannot be read, the next refresh shows it.
-    await this.sync();
-    return { id: String(id) };
+    // A generated name is held until the session is listed, so two starts at once differ.
+    if (!label) this.reserved.add(chosen);
+    try {
+      try { snapshot = await this.api.createSession({ ...options, name: chosen }); }
+      catch (error) {
+        throw Error(label && /Could not create/.test(error.message)
+          ? `Could not start the session. Is the name "${label}" already used in ${project.name || 'this project'}?`
+          : error.message || 'Could not start the session.');
+      }
+      const id = snapshot?.sessionId || snapshot?.id;
+      if (!id) throw Error('Could not start the session.');
+      // The session exists now. If the list cannot be read, the next refresh shows it.
+      await this.sync();
+      return { id: String(id) };
+    } finally { if (!label) this.reserved.delete(chosen); }
   }
 
   // ---- core events --------------------------------------------------------
