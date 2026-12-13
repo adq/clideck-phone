@@ -6,7 +6,7 @@ const $ = (selector) => document.querySelector(selector);
 const state = {
   sessions: new Map(), turns: [], turnsFor: null, loadingTurns: false,
   source: null, connected: false, paired: true, me: null, choosing: false,
-  view: stored('view') === 'terminal' ? 'terminal' : 'chat', wrap: stored('wrap') === '1',
+  view: stored('view') === 'terminal' ? 'terminal' : 'chat',
   term: null, // { id, source, lines, cols, message }
 };
 // View preferences are optional: a browser that blocks storage uses the defaults.
@@ -348,10 +348,7 @@ function renderTabs() {
   tabs.replaceChildren(
     el('button', { class: terminal ? '' : 'on', 'aria-pressed': String(!terminal), onclick: () => setView('chat') }, 'Chat'),
     el('button', { class: terminal ? 'on' : '', 'aria-pressed': String(terminal), onclick: () => setView('terminal') }, 'Terminal'),
-    terminal ? el('button', { class: 'esc', 'aria-label': 'Press Esc in the terminal', onclick: () => pressEscape(id) }, 'Esc') : '',
-    terminal ? el('button', { class: `wrap${state.wrap ? ' on' : ''}`, 'aria-pressed': String(state.wrap), onclick: () => {
-      state.wrap = !state.wrap; store('wrap', state.wrap ? '1' : '0'); renderTabs(); renderTerm(true);
-    } }, 'Wrap') : '');
+    terminal ? el('button', { class: 'esc', 'aria-label': 'Press Esc in the terminal', onclick: () => pressEscape(id) }, 'Esc') : '');
   $('#chat').hidden = terminal;
   $('#term').hidden = !terminal;
 }
@@ -408,7 +405,7 @@ function renderTerm(keepPosition) {
     term.source ? null : el('button', { class: 'retry', onclick: () => { closeTerm(); renderTerm(false); } }, 'Retry')));
   if (!term?.lines) children.push(el('div', { class: 'note' }, 'Connecting…'));
   else if (!term.lines.length) children.push(el('div', { class: 'note' }, 'Nothing printed since the Phone plugin started. This fills in when the session next prints.'));
-  else children.push(el('pre', { class: state.wrap ? 'wrap' : '' }, term.lines.join('\n')));
+  else children.push(el('pre', {}, term.lines.join('\n')));
   holder.replaceChildren(...children);
   if (!keepPosition || atBottom) holder.scrollTop = holder.scrollHeight;
 }
@@ -657,6 +654,7 @@ async function unpair() {
 }
 
 function setupChrome() {
+  try { localStorage.removeItem('wrap'); } catch {} // left by the removed Wrap button
   $('#back').addEventListener('click', () => { location.hash = '#/'; });
   $('#menu-button').addEventListener('click', (event) => {
     event.stopPropagation();
