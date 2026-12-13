@@ -496,12 +496,29 @@ test('refreshes run one at a time, and one asked for during a refresh runs after
   assert.equal(reads, 2);
 });
 
-test('an unnamed session whose random name is taken tries another', async () => {
+test('an unnamed session gets a name no listed session uses, in one attempt', async () => {
   const { hub, api } = await setup();
-  api.createResults.push(Error('Could not create the session.'));
+  hub.random = () => 0; // would pick the first name, Blue Panda
+  api.sessions.push({ sessionId: 's-blue', provider: 'codex', name: 'Blue Panda', cwd: '/home/u/app', live: true, projectId: 'p1' });
   await hub.create({ provider: 'codex', projectId: 'p1' });
   const sent = api.calls.filter(([name]) => name === 'createSession');
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][1].name, 'Blue Falcon');
+});
+
+test('a failed unnamed start shows CliDeck\'s message and is not retried', async () => {
+  const { hub, api } = await setup();
+  api.createResults.push(Error('Could not create the session.'));
+  await assert.rejects(hub.create({ provider: 'codex', projectId: 'p1' }), /^Error: Could not create the session\.$/);
+  assert.equal(api.calls.filter(([name]) => name === 'createSession').length, 1);
+});
+
+test('a status that arrives before a new session is listed is applied when it is', async () => {
+  const { hub, api } = await setup();
+  hub.event({ type: 'status', sessionId: 's-early', state: 'idle' });
+  api.sessions.push({ sessionId: 's-early', provider: 'claude-code', name: 'Early', cwd: '/home/u/app', live: true, projectId: 'p1' });
+  await hub.refresh();
+  assert.equal(hub.get('s-early').status, 'idle');
 });
 
 test('status and menu events that arrive before a new session is listed are applied when it is', async () => {

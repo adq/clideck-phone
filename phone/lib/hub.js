@@ -227,6 +227,17 @@ class Hub {
     return rows.length ? { cols: Math.min(rows[0].cols, 1000), rows: Math.min(rows[0].rows, 500) } : DESK_SIZE;
   }
 
+  // A random "Adjective Animal" name that no listed session uses, as the desk gives.
+  freeName() {
+    const used = new Set([...this.sessions.values()].map(row => row.name));
+    const names = ADJECTIVES.flatMap(adjective => ANIMALS.map(animal => `${adjective} ${animal}`)).filter(name => !used.has(name));
+    if (names.length) return names[Math.floor(this.random() * names.length) % names.length];
+    for (let number = 2; ; number++) {
+      const name = `${pick(ADJECTIVES, this.random)} ${pick(ANIMALS, this.random)} ${number}`;
+      if (!used.has(name)) return name;
+    }
+  }
+
   // Starts a session in one of CliDeck's projects. The folder always comes from
   // CliDeck's project list, never from the phone.
   // allowed() is checked again just before the session starts, because the
@@ -246,17 +257,12 @@ class Hub {
     const options = { provider, projectId: project.id, cwd: String(project.path), ...(fresh ? this.deskSize() : DESK_SIZE) };
     if (!allowed()) throw Object.assign(Error('Pairing is now required. Reload the page.'), { status: 401 });
     let snapshot;
-    // An unnamed session gets a random name; if that name is taken, another is tried.
-    for (let attempt = 0; ; attempt++) {
-      const chosen = label || `${pick(ADJECTIVES, this.random)} ${pick(ANIMALS, this.random)}`;
-      try { snapshot = await this.api.createSession({ ...options, name: chosen }); break; }
-      catch (error) {
-        const clash = /Could not create/.test(error.message);
-        if (clash && !label && attempt < 4) continue;
-        throw Error(clash
-          ? `Could not start the session. Is the name "${chosen}" already used in ${project.name || 'this project'}?`
-          : error.message || 'Could not start the session.');
-      }
+    const chosen = label || this.freeName();
+    try { snapshot = await this.api.createSession({ ...options, name: chosen }); }
+    catch (error) {
+      throw Error(label && /Could not create/.test(error.message)
+        ? `Could not start the session. Is the name "${label}" already used in ${project.name || 'this project'}?`
+        : error.message || 'Could not start the session.');
     }
     const id = snapshot?.sessionId || snapshot?.id;
     if (!id) throw Error('Could not start the session.');
