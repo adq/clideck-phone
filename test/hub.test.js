@@ -395,3 +395,38 @@ test('the session list preview skips a trailing task notification', async () => 
   const { hub } = await setup({ api: { turns: { 's-claude': [{ role: 'agent', text: 'done it' }, { role: 'user', text: notice('a') }, { role: 'user', text: notice('b') }] } } });
   assert.deepEqual(hub.get('s-claude').last, { role: 'agent', text: 'done it' });
 });
+
+test('new sessions start in a CliDeck project, at desk size, with a clean name', async () => {
+  const { hub, api } = await setup();
+  const options = await hub.createOptions();
+  assert.deepEqual(options.agents.map(row => row.id), ['claude-code', 'codex', 'opencode']);
+  assert.deepEqual(options.projects, [{ id: 'p1', name: 'App' }]);
+
+  const { id } = await hub.create({ provider: 'codex', projectId: 'p1', name: '  fix\u001b[2J  the\nbuild ' });
+  const [, sent] = api.calls.find(([name]) => name === 'createSession');
+  assert.deepEqual(sent, { provider: 'codex', projectId: 'p1', cwd: '/home/u/app', cols: 120, rows: 40, name: 'fix [2J the build' });
+  assert.equal(hub.get(id).provider, 'codex');
+});
+
+test('a new session copies the size of the latest desk-sized session, never a phone-sized one', async () => {
+  const { hub, api } = await setup({ api: { sessions: [
+    { sessionId: 'wide', provider: 'claude-code', name: 'Wide', cwd: '/home/u/app', live: true, projectId: 'p1', cols: 150, rows: 45, lastAgentAt: 10 },
+    { sessionId: 'narrow', provider: 'claude-code', name: 'Narrow', cwd: '/home/u/app', live: true, projectId: 'p1', cols: 28, rows: 60, lastAgentAt: 20 },
+  ] } });
+  await hub.create({ provider: 'claude-code', projectId: 'p1' });
+  const [, sent] = api.calls.find(([name]) => name === 'createSession');
+  assert.equal(sent.cols, 150); assert.equal(sent.rows, 45);
+  assert.equal('name' in sent, false);
+});
+
+test('new sessions refuse unknown agents, unknown projects and long names, and explain a name clash', async () => {
+  const { hub, api } = await setup();
+  await assert.rejects(hub.create({ provider: 'shell', projectId: 'p1' }), /Choose an agent/);
+  await assert.rejects(hub.create({ provider: 'codex', projectId: 'nope' }), /Choose a project/);
+  // A folder sent by the phone is ignored: it always comes from the project.
+  await hub.create({ provider: 'codex', projectId: 'p1', cwd: '/etc' });
+  assert.equal(api.calls.find(([name]) => name === 'createSession')[1].cwd, '/home/u/app');
+  await assert.rejects(hub.create({ provider: 'codex', projectId: 'p1', name: 'x'.repeat(81) }), /up to 80/);
+  api.createResults.push(Error('Could not create the session.'));
+  await assert.rejects(hub.create({ provider: 'codex', projectId: 'p1', name: 'Dup' }), /name "Dup" already used in App/);
+});

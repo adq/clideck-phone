@@ -36,6 +36,13 @@ const HIDDEN_TURN_ALLOWANCE = 6;
 // CliDeck reads Claude Code's in-progress reply off the terminal screen, so it
 // carries tool calls and their output. The phone shows "Working…" instead.
 const SCREEN_DRAFT_PROVIDERS = new Set(['claude-code']);
+// Agents the phone can start: the ones that take prompts from the phone.
+const CREATE_PROVIDERS = ['claude-code', 'codex', 'opencode'];
+// The size CliDeck's own page gives a new session, used when no desk session shows a better one.
+const DESK_SIZE = { cols: 120, rows: 40 };
+// Narrower than this is a phone-sized terminal, not a desk one.
+const MIN_DESK_COLS = 80;
+const MAX_NAME = 80;
 const notSubmitted = message => /^Session is unavailable|^Prompt was not accepted|^Prompt is invalid/.test(message);
 
 // Tracks every CliDeck session and the phone's own prompt requests, answers
@@ -164,6 +171,52 @@ class Hub {
       if (text) turns.push(text === turn.text ? turn : { ...turn, text });
     }
     return turns.slice(-limit);
+  }
+
+  // ---- new sessions -------------------------------------------------------
+
+  // What the phone may start a session with: the agents above and CliDeck's projects.
+  async createOptions() {
+    const projects = await this.api.getProjects();
+    this.projects = Array.isArray(projects) ? projects : [];
+    return {
+      agents: CREATE_PROVIDERS.map(id => ({ id, name: PROVIDER_NAMES[id] })),
+      projects: this.projects.filter(row => row?.id && row.path).map(row => ({ id: String(row.id), name: String(row.name || row.path) })),
+    };
+  }
+
+  // The terminal size of the most recently used desk-sized session, so a session
+  // started from the phone is laid out for the desk, never for the phone.
+  deskSize() {
+    const rows = [...this.sessions.values()]
+      .filter(row => row.live && row.cols >= MIN_DESK_COLS && row.rows > 0)
+      .sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+    return rows.length ? { cols: Math.min(rows[0].cols, 1000), rows: Math.min(rows[0].rows, 500) } : DESK_SIZE;
+  }
+
+  // Starts a session in one of CliDeck's projects. The folder always comes from
+  // CliDeck's project list, never from the phone.
+  async create({ provider, projectId, name } = {}) {
+    if (typeof this.api.createSession !== 'function') throw Error('Starting sessions needs a newer CliDeck.');
+    if (!CREATE_PROVIDERS.includes(provider)) throw Error('Choose an agent.');
+    const projects = await this.api.getProjects();
+    this.projects = Array.isArray(projects) ? projects : [];
+    const project = this.projects.find(row => row?.id && row.id === projectId);
+    if (!project?.path) throw Error('Choose a project.');
+    const label = String(name ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (label.length > MAX_NAME) throw Error(`Names can be up to ${MAX_NAME} characters.`);
+    const options = { provider, projectId: project.id, cwd: String(project.path), ...this.deskSize(), ...(label && { name: label }) };
+    let snapshot;
+    try { snapshot = await this.api.createSession(options); }
+    catch (error) {
+      throw Error(label && /Could not create/.test(error.message)
+        ? `Could not start the session. Is the name "${label}" already used in ${project.name || 'this project'}?`
+        : error.message || 'Could not start the session.');
+    }
+    const id = snapshot?.sessionId || snapshot?.id;
+    if (!id) throw Error('Could not start the session.');
+    await this.refresh();
+    return { id: String(id) };
   }
 
   // ---- core events --------------------------------------------------------

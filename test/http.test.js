@@ -307,3 +307,19 @@ test('a backed-up terminal stream sends only the newest frame, in order, and not
   assert.equal(ended, true);
   assert.equal(finished, 1);
 });
+
+test('the phone can list start options and start a session; cross-site starts are refused', async t => {
+  const ctx = await serve(); t.after(() => ctx.server.close());
+  const { headers, cookie } = await paired(ctx);
+  const options = await (await fetch(`${ctx.base}/api/new-session`, { headers: { Cookie: cookie } })).json();
+  assert.equal(options.projects[0].id, 'p1');
+  const evil = await ctx.post('/api/sessions', { provider: 'codex', projectId: 'p1' }, { 'Content-Type': 'application/json', Origin: 'https://evil.example', Cookie: cookie });
+  assert.equal(evil.status, 403);
+  const bad = await ctx.post('/api/sessions', { provider: 'codex', projectId: 'nope' }, headers);
+  assert.equal(bad.status, 409);
+  const ok = await ctx.post('/api/sessions', { provider: 'codex', projectId: 'p1', name: 'From phone' }, headers);
+  assert.equal(ok.status, 200);
+  const { session } = await ok.json();
+  assert.equal(ctx.hub.get(session.id).name, 'From phone');
+  assert.equal(ctx.api.calls.filter(([name]) => name === 'createSession').length, 1);
+});

@@ -25,7 +25,7 @@ function fakeApi(overrides = {}) {
       { sessionId: 's-open', provider: 'opencode', name: 'Open one', cwd: '/home/u/site', live: true, projectId: null },
       { sessionId: 's-dorm', provider: 'claude-code', name: 'Sleeping', cwd: '/home/u/app', live: false, projectId: 'p1' },
     ],
-    projects: [{ id: 'p1', name: 'App' }],
+    projects: [{ id: 'p1', name: 'App', path: '/home/u/app' }],
     turns: { 's-claude': [{ role: 'user', text: 'hi' }, { role: 'agent', text: 'hello there' }] },
     receipts: [],
     submitResults: [],
@@ -45,6 +45,16 @@ function fakeApi(overrides = {}) {
     },
     async getRequests() { return api.receipts; },
     async releaseRequest(id) { calls.push(['releaseRequest', id]); return true; },
+    createResults: [],
+    async createSession(options) {
+      calls.push(['createSession', options]);
+      const next = api.createResults.shift();
+      if (next instanceof Error) throw next;
+      const sessionId = `s-new-${calls.length}`;
+      api.sessions.push({ sessionId, provider: options.provider, name: options.name || 'New', cwd: options.cwd, live: true,
+        projectId: options.projectId, cols: options.cols, rows: options.rows });
+      return { sessionId };
+    },
     async writeInput(...args) { calls.push(['writeInput', ...args]); return true; },
     calls,
     ...overrides.api,

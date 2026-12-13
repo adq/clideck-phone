@@ -202,6 +202,16 @@ class PhoneServer {
       return sendJson(res, 200, { ok: true });
     }
 
+    if (path === '/api/new-session' && req.method === 'GET') {
+      try { return sendJson(res, 200, await this.hub.createOptions()); }
+      catch (error) { return sendJson(res, 502, { error: error.message }); }
+    }
+    if (path === '/api/sessions' && req.method === 'POST') {
+      const body = await readBody();
+      try { return sendJson(res, 200, { session: await this.hub.create(body || {}) }); }
+      catch (error) { return sendJson(res, 409, { error: error.message }); }
+    }
+
     const match = /^\/api\/sessions\/([a-zA-Z0-9-]{1,100})\/(turns|screen|prompt|choose|clear)$/.exec(path);
     if (!match) return sendJson(res, 404, { error: 'Not found.' });
     const [, sessionId, action] = match;

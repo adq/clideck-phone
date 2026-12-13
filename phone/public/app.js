@@ -141,6 +141,8 @@ window.addEventListener('pagehide', disconnect);
 
 // ---- routing --------------------------------------------------------------
 
+function isNewPage() { return location.hash === '#/new'; }
+
 function currentId() {
   const match = /^#\/s\/([a-zA-Z0-9-]+)$/.exec(location.hash);
   return match ? match[1] : null;
@@ -178,10 +180,11 @@ function renderConn() {
 function render() {
   renderConn();
   const id = currentId();
-  $('#back').hidden = !id || !state.paired;
+  $('#back').hidden = !(id || isNewPage()) || !state.paired;
   $('#menu-button').hidden = !state.paired;
   if (!state.paired) return renderPair();
   if (id) return renderSession(id);
+  if (isNewPage()) return renderNew();
   return renderList();
 }
 
@@ -212,14 +215,15 @@ function sortedSessions() {
 }
 
 function renderList() {
-  if (currentId() || !state.paired) return;
+  if (currentId() || isNewPage() || !state.paired) return;
   $('#title-text').textContent = 'CliDeck';
   const needs = [...state.sessions.values()].filter((row) => row.status === 'needs-you').length;
   const working = [...state.sessions.values()].filter((row) => row.status === 'working').length;
   $('#subtitle').textContent = state.sessions.size ? [needs && `${needs} need you`, working && `${working} working`].filter(Boolean).join(' · ') || 'All quiet' : '';
   document.title = needs ? `(${needs}) CliDeck` : 'CliDeck';
+  const newButton = el('button', { class: 'new-session', onclick: () => { location.hash = '#/new'; } }, '+ New session');
   if (!state.sessions.size) {
-    $('#view').replaceChildren(el('div', { class: 'empty' }, state.connected ? 'No sessions yet.' : 'Connecting…'));
+    $('#view').replaceChildren(el('div', { class: 'empty' }, state.connected ? 'No sessions yet.' : 'Connecting…'), newButton);
     return;
   }
   // Group by project; a project's position follows its most urgent session.
@@ -229,7 +233,7 @@ function renderList() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
-  const list = el('div', { class: 'list' });
+  const list = el('div', { class: 'list' }, newButton);
   for (const [name, rows] of groups) {
     list.append(el('div', { class: 'group' }, name));
     for (const row of rows) {
@@ -246,6 +250,49 @@ function renderList() {
   const scroll = previous ? previous.scrollTop : 0;
   $('#view').replaceChildren(list);
   list.scrollTop = scroll;
+}
+
+// ---- new session ------------------------------------------------------------
+
+async function renderNew() {
+  $('#title-text').textContent = 'New session'; $('#subtitle').textContent = '';
+  document.title = 'New session · CliDeck';
+  $('#view').replaceChildren(el('div', { class: 'empty' }, 'Loading…'));
+  let options;
+  try { options = await api('/api/new-session'); }
+  catch (error) { if (isNewPage()) $('#view').replaceChildren(el('div', { class: 'empty' }, error.message)); return; }
+  if (!isNewPage()) return;
+  if (!options.projects?.length) {
+    $('#view').replaceChildren(el('div', { class: 'empty' }, 'CliDeck has no projects yet. Add one at the desk first.'));
+    return;
+  }
+  const last = { agent: stored('new-agent'), project: stored('new-project') };
+  const select = (label, items, chosen) => {
+    const node = el('select', { 'aria-label': label },
+      ...items.map((item) => el('option', { value: item.id, ...(item.id === chosen && { selected: '' }) }, item.name)));
+    return node;
+  };
+  const agent = select('Agent', options.agents, last.agent);
+  const project = select('Project', options.projects, last.project);
+  const name = el('input', { type: 'text', maxlength: '80', placeholder: 'Name (optional)', 'aria-label': 'Name', autocomplete: 'off' });
+  const error = el('div', { class: 'error', role: 'alert' });
+  const button = el('button', { class: 'primary', type: 'submit' }, 'Start session');
+  const form = el('form', { class: 'new', onsubmit: async (event) => {
+    event.preventDefault();
+    button.disabled = true; error.textContent = '';
+    try {
+      const data = await api('/api/sessions', { provider: agent.value, projectId: project.value, name: name.value });
+      store('new-agent', agent.value); store('new-project', project.value);
+      state.view = 'chat'; store('view', 'chat');
+      location.replace(`#/s/${data.session.id}`);
+    } catch (failure) { error.textContent = failure.message; button.disabled = false; }
+  } },
+  el('label', {}, 'Agent', agent),
+  el('label', {}, 'Project', project),
+  el('label', {}, 'Name', name),
+  el('p', { class: 'hint' }, 'It starts in the project\'s folder, sized for the desk.'),
+  button, error);
+  $('#view').replaceChildren(form);
 }
 
 function firstLine(text) {
