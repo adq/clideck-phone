@@ -234,7 +234,7 @@ class PhoneServer {
       return sendJson(res, result.ok ? 200 : 409, result.ok ? result : { error: result.message, ...result });
     }
     if (action === 'key') {
-      try { return sendJson(res, 200, await this.hub.pressKey(sessionId, String(body?.key || ''))); }
+      try { return sendJson(res, 200, await this.hub.pressKey(sessionId, body?.key, { confirmed: body?.confirmed === true })); }
       catch (error) { return sendJson(res, 409, { error: error.message }); }
     }
     if (action === 'clear') {

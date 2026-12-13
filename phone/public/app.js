@@ -356,13 +356,17 @@ function renderTabs() {
   $('#term').hidden = !terminal;
 }
 
-// Esc cancels a question the phone cannot answer. While the agent works it
-// interrupts the agent, so that needs a confirmation.
+// Esc cancels a question the phone cannot answer. The server asks for a
+// confirmation when Esc could interrupt a working agent.
 async function pressEscape(id) {
-  const row = state.sessions.get(id);
-  if (row?.status === 'working' && !confirm(`${row.name} is working. Press Esc anyway? This interrupts it, unless it is waiting on a question.`)) return;
-  try { await api(`/api/sessions/${id}/key`, { key: 'escape' }); toast('Esc pressed.'); }
-  catch (error) { toast(error.message); }
+  try {
+    let result = await api(`/api/sessions/${id}/key`, { key: 'escape' });
+    if (!result.ok && result.confirm) {
+      if (!confirm(result.confirm)) return;
+      result = await api(`/api/sessions/${id}/key`, { key: 'escape', confirmed: true });
+    }
+    if (result.ok) toast('Esc pressed.');
+  } catch (error) { toast(error.message); }
 }
 
 function openTerm(id) {

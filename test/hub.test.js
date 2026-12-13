@@ -699,11 +699,23 @@ test('a later reply still notifies if the first prompt was replaced or Enter fai
   assert.equal(attention.filter(([kind]) => kind === 'reply').length, 2);
 });
 
-test('Esc can be pressed in a running session only, and no other key', async () => {
+test('Esc: running sessions only, only the escape key, confirmation unless idle, desk approvals left alone', async () => {
   const { hub, api } = await setup();
+  const pressed = () => api.calls.filter(([name]) => name === 'writeInput').map(([, id, data]) => [id, data]);
+  // Status not known yet: asks first.
+  assert.match((await hub.pressKey('s-claude', 'escape')).confirm, /Press Esc anyway/);
+  assert.deepEqual(pressed(), []);
+  assert.deepEqual(await hub.pressKey('s-claude', 'escape', { confirmed: true }), { ok: true });
+  hub.event({ type: 'status', sessionId: 's-claude', state: 'idle' });
   assert.deepEqual(await hub.pressKey('s-claude', 'escape'), { ok: true });
-  assert.deepEqual(api.calls.filter(([name]) => name === 'writeInput'), [['writeInput', 's-claude', '\x1b']]);
-  await assert.rejects(hub.pressKey('s-dorm', 'escape'), /not running/);
-  await assert.rejects(hub.pressKey('s-claude', 'enter'), /not available/);
-  assert.equal(api.calls.filter(([name]) => name === 'writeInput').length, 1);
+  // A question the phone can answer: no confirmation needed.
+  hub.event(menu('s-claude'));
+  assert.deepEqual(await hub.pressKey('s-claude', 'escape'), { ok: true });
+  assert.deepEqual(pressed(), [['s-claude', '\x1b'], ['s-claude', '\x1b'], ['s-claude', '\x1b']]);
+  // OpenCode approvals are for the desk unless the setting is on.
+  hub.event(menu('s-open'));
+  await assert.rejects(hub.pressKey('s-open', 'escape', { confirmed: true }), /at the desk/);
+  await assert.rejects(hub.pressKey('s-dorm', 'escape', { confirmed: true }), /not running/);
+  for (const key of ['enter', 'toString', ['escape'], undefined]) await assert.rejects(hub.pressKey('s-claude', key, { confirmed: true }), /not available/);
+  assert.equal(pressed().length, 3);
 });

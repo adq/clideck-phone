@@ -413,17 +413,23 @@ class Hub {
 
   // ---- approval prompts ---------------------------------------------------
 
-  // Types the chosen number only if the same prompt is still showing.
   // Presses a key in a running session's terminal, as if typed at the desk.
-  // Esc cancels a question the phone cannot answer, or interrupts a working agent.
-  async pressKey(sessionId, key) {
-    const data = KEYS[key];
-    if (!data) throw Error('That key is not available.');
-    if (!this.isLive(sessionId)) throw Error('The session is not running.');
-    await this.api.writeInput(sessionId, data);
+  // Esc cancels a question the phone cannot answer, or interrupts a working
+  // agent: unless confirmed, it is refused while the session works or its
+  // status is not known. An approval meant for the desk is left alone.
+  async pressKey(sessionId, key, { confirmed = false } = {}) {
+    if (typeof key !== 'string' || !Object.hasOwn(KEYS, key)) throw Error('That key is not available.');
+    const tracked = this.sessions.get(sessionId);
+    if (!tracked?.live) throw Error('The session is not running.');
+    if (tracked.prompt && !this.approvalsAllowed(tracked)) throw Error('Answer this prompt at the desk.');
+    if (!confirmed && !tracked.prompt && tracked.status !== 'idle') {
+      return { ok: false, confirm: `${tracked.name} may be working. Press Esc anyway? It interrupts the agent, unless the agent is waiting on a question.` };
+    }
+    await this.api.writeInput(sessionId, KEYS[key]);
     return { ok: true };
   }
 
+  // Types the chosen number only if the same prompt is still showing.
   async choose(sessionId, promptId, value) {
     const tracked = this.sessions.get(sessionId);
     if (!tracked) return { ok: false, code: 'gone', message: 'Session no longer exists.' };

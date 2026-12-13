@@ -329,7 +329,10 @@ test('the phone can press Esc in a session; cross-site presses are refused', asy
   const { headers, cookie } = await paired(ctx);
   const evil = await ctx.post('/api/sessions/s-claude/key', { key: 'escape' }, { 'Content-Type': 'application/json', Origin: 'https://evil.example', Cookie: cookie });
   assert.equal(evil.status, 403);
-  assert.equal((await ctx.post('/api/sessions/s-claude/key', { key: 'escape' }, headers)).status, 200);
-  assert.equal((await ctx.post('/api/sessions/s-dorm/key', { key: 'escape' }, headers)).status, 409);
+  const asked = await (await ctx.post('/api/sessions/s-claude/key', { key: 'escape' }, headers)).json();
+  assert.equal(asked.ok, false); assert.match(asked.confirm, /Press Esc anyway/);
+  assert.equal((await ctx.post('/api/sessions/s-claude/key', { key: 'escape', confirmed: true }, headers)).status, 200);
+  assert.equal((await ctx.post('/api/sessions/s-claude/key', { key: ['escape'], confirmed: true }, headers)).status, 409);
+  assert.equal((await ctx.post('/api/sessions/s-dorm/key', { key: 'escape', confirmed: true }, headers)).status, 409);
   assert.deepEqual(ctx.api.calls.filter(([name]) => name === 'writeInput'), [['writeInput', 's-claude', '\x1b']]);
 });
