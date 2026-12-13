@@ -739,3 +739,10 @@ test('a close that CliDeck refuses is reported', async () => {
   api.closeSession = async () => false;
   await assert.rejects(hub.closeSession('s-claude', 'Claude one'), /did not close/);
 });
+
+test('a rename at the desk since the last refresh stops a close by the old name', async () => {
+  const { hub, api } = await setup();
+  api.sessions.find(row => row.sessionId === 's-claude').name = 'Renamed';
+  await assert.rejects(hub.closeSession('s-claude', 'Claude one'), /changed/);
+  assert.equal(api.calls.some(([name]) => name === 'closeSession'), false);
+});

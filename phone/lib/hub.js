@@ -418,6 +418,8 @@ class Hub {
   // session it does not show.
   async closeSession(sessionId, name) {
     if (typeof this.api.closeSession !== 'function') throw Error('Closing sessions needs a newer CliDeck.');
+    // Compare with CliDeck's list as it is now, not as last seen: a rename at the desk counts.
+    if (!(await this.sync())) throw Error('Could not read CliDeck\'s sessions. Try again.');
     const tracked = this.sessions.get(sessionId);
     if (!tracked) throw Error('Session no longer exists.');
     if (typeof name !== 'string' || name !== tracked.name) throw Error('The session changed. Reload and try again.');
