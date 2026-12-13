@@ -276,6 +276,11 @@ class Screen {
     }
   }
 
+  // Only the rows on screen now, without scrollback.
+  visibleLines() {
+    return this.screen.map((row) => rowText(row).replace(/[ \t]+$/g, ''));
+  }
+
   lines() {
     const lines = [...this.history, ...this.screen]
       .map((row) => rowText(row).replace(/[ \t]+$/g, ''));

@@ -54,14 +54,19 @@ const FIRST_PROMPT = 'Reply with the single word Ready and do nothing else.';
 const FIRST_PROMPT_POLL_MS = 1000;
 const FIRST_PROMPT_LIMIT_MS = 90 * 1000;
 const ENTER_DELAY_MS = 300;
-// Claude Code's input box: a rule line, then the prompt line, which is empty or
-// shows a suggestion. A numbered choice (such as the folder trust question) is not it.
+// The prompt line of Claude Code's input box on the visible screen: the line
+// after a rule line, starting with the prompt marker. Null when there is none.
+function promptLine(lines) {
+  const rows = (lines || []).filter(line => line.trim());
+  const at = rows.findLastIndex(line => /^\s*[❯›](?:\s|$)/u.test(line));
+  return at >= 1 && /^\s*─{10,}/u.test(rows[at - 1]) ? rows[at].replace(/^\s*[❯›]\s?/u, '').trim() : null;
+}
+// Ready when the input box is empty or shows Claude Code's own suggestion
+// ('Try "…"'). Typed text, or a numbered choice such as the folder trust
+// question, is not ready.
 function readyForInput(lines) {
-  const tail = (lines || []).slice(-15);
-  const at = tail.findLastIndex(line => /^\s*[❯›](?:\s|$)/u.test(line));
-  if (at < 1) return false;
-  if (/^\s*[❯›]\s*\d+\./u.test(tail[at])) return false;
-  return /^\s*─{10,}/u.test(tail[at - 1]);
+  const text = promptLine(lines);
+  return text !== null && (text === '' || /^Try "[^"]*"$/.test(text));
 }
 // Status and menu events for a session not in the list yet are kept for when it arrives.
 const MAX_EARLY = 50;
@@ -258,20 +263,34 @@ class Hub {
 
   // Types FIRST_PROMPT into a new Claude Code session once its input box shows,
   // unless it has become ready some other way. Gives up after FIRST_PROMPT_LIMIT_MS.
-  sendFirstPrompt(id, startedAt = this.now()) {
-    if (this.closed) return;
-    const tracked = this.sessions.get(id);
-    if (tracked && (!tracked.live || tracked.status === 'idle' || tracked.status === 'working')) return;
-    if (this.now() - startedAt > FIRST_PROMPT_LIMIT_MS) { this.api.log?.(`phone: ${id} did not show its input box; no first prompt sent`); return; }
-    if (!tracked || tracked.prompt || !readyForInput(this.screenLines(id))) {
-      this.timers.setTimeout(() => this.sendFirstPrompt(id, startedAt), FIRST_PROMPT_POLL_MS);
+  sendFirstPrompt(id, deadline) {
+    const log = error => this.api.log?.(`phone first prompt: ${error.message}`);
+    // Still waiting for its first turn, with nothing else on screen asking for input.
+    const waiting = () => {
+      const tracked = this.sessions.get(id);
+      return !this.closed && this.now() < deadline && tracked?.live && !tracked.prompt
+        && tracked.status !== 'idle' && tracked.status !== 'working';
+    };
+    if (!waiting()) {
+      if (!this.closed && this.now() >= deadline) this.api.log?.(`phone: ${id} did not show its input box in time; no first prompt sent`);
       return;
     }
-    this.api.writeInput(id, FIRST_PROMPT)
-      .then(() => this.timers.setTimeout(() => {
-        this.api.writeInput(id, '\r').catch(error => this.api.log?.(`phone first prompt: ${error.message}`));
-      }, ENTER_DELAY_MS))
-      .catch(error => this.api.log?.(`phone first prompt: ${error.message}`));
+    if (!readyForInput(this.screenLines(id))) {
+      this.timers.setTimeout(() => this.sendFirstPrompt(id, deadline), FIRST_PROMPT_POLL_MS);
+      return;
+    }
+    // Enter only if nothing changed and the box holds exactly the first prompt.
+    // While the screen still shows part of it, the echo is on its way: wait a little.
+    const submit = (tries) => {
+      const line = waiting() ? promptLine(this.screenLines(id)) : null;
+      if (line === FIRST_PROMPT) {
+        this.sessions.get(id).priming = true;
+        this.api.writeInput(id, '\r').catch(log);
+      } else if (line !== null && tries > 1 && (readyForInput(this.screenLines(id)) || FIRST_PROMPT.startsWith(line))) {
+        this.timers.setTimeout(() => submit(tries - 1), ENTER_DELAY_MS);
+      } else this.api.log?.(`phone: ${id} changed before its first prompt was submitted; left as typed`);
+    };
+    this.api.writeInput(id, FIRST_PROMPT).then(() => this.timers.setTimeout(() => submit(10), ENTER_DELAY_MS)).catch(log);
   }
 
   // Starts a session in one of CliDeck's projects. The folder always comes from
@@ -305,9 +324,10 @@ class Hub {
       }
       const id = snapshot?.sessionId || snapshot?.id;
       if (!id) throw Error('Could not start the session.');
+      const deadline = this.now() + FIRST_PROMPT_LIMIT_MS;
       // The session exists now. If the list cannot be read, the next refresh shows it.
       await this.sync();
-      if (provider === 'claude-code') this.sendFirstPrompt(String(id));
+      if (provider === 'claude-code') this.sendFirstPrompt(String(id), deadline);
       return { id: String(id) };
     } finally { if (!label) this.reserved.delete(chosen); }
   }
@@ -356,7 +376,9 @@ class Hub {
       tracked.last = { role: 'agent', text: snippet(event.text) }; tracked.lastAt = Number(event.at) || this.now();
       tracked.draft = null;
       this.onChange('turn', { sessionId: tracked.id, role: 'agent', text: String(event.text || '') });
-      this.onAttention('reply', this.summary(tracked));
+      // The reply to the phone's own first prompt is not worth a notification.
+      if (tracked.priming) tracked.priming = false;
+      else this.onAttention('reply', this.summary(tracked));
     } else return;
     this.onChange('session', this.summary(tracked));
   }

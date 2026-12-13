@@ -99,10 +99,10 @@ class Screens {
     for (const id of [...this.entries.keys()]) if (!keep(id)) this.forget(id);
   }
 
-  // The current text of a session's screen, or null when nothing has been seen.
-  lines(id) {
+  // The rows on a session's screen now (no scrollback), or null when nothing has been seen.
+  visibleLines(id) {
     const entry = this.entries.get(id);
-    return entry ? entry.screen.lines() : null;
+    return entry ? entry.screen.visibleLines() : null;
   }
 
   view(entry) {

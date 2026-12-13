@@ -72,7 +72,7 @@ async function activate(api) {
     screens = null;
   }
   // Lets the hub see when a session it started is ready for its first prompt.
-  hub.screenLines = id => screens ? screens.lines(id) : null;
+  hub.screenLines = id => screens ? screens.visibleLines(id) : null;
   const syncScreens = () => {
     if (!screens) return;
     screens.retain(id => hub.isLive(id));

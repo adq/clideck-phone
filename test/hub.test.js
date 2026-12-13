@@ -554,48 +554,107 @@ test('two unnamed starts at the same time get different names', async () => {
 });
 
 const RULE = '─'.repeat(40);
-const READY_SCREEN = ['▐▛ Claude Code', RULE, '❯ Try "refactor <filepath>"', RULE, '  ⏵⏵ auto mode on'];
+const FIRST = 'Reply with the single word Ready and do nothing else.';
+const box = text => ['▐▛ Claude Code', RULE, `❯ ${text}`, RULE, '  ⏵⏵ auto mode on'];
+const READY_SCREEN = box('Try "refactor <filepath>"');
 const TRUST_SCREEN = ['Do you trust the files in this folder?', '', '❯ 1. Yes, I trust this folder', '  2. No, exit'];
+// The screen as the plugin sees it: the input box shows whatever has been typed so far.
+const typedScreen = api => () => {
+  const typed = api.calls.filter(([name, , data]) => name === 'writeInput' && data !== '\r').map(([, , data]) => data).join('');
+  return typed ? box(typed) : READY_SCREEN;
+};
+const writes = api => api.calls.filter(([name]) => name === 'writeInput').map(([, sessionId, data]) => [sessionId, data]);
 
-test('the input box is recognised, and the folder trust question is not', () => {
+test('the input box is ready when empty or showing a suggestion, not with typed text or a choice', () => {
   assert.equal(readyForInput(READY_SCREEN), true);
   assert.equal(readyForInput([RULE, '❯', RULE]), true);
+  assert.equal(readyForInput(box('fix the login bug')), false);
   assert.equal(readyForInput(TRUST_SCREEN), false);
   assert.equal(readyForInput(['▐▛ Claude Code']), false);
   assert.equal(readyForInput(null), false);
 });
 
 test('a Claude Code session started from the phone gets its first prompt once the input box shows', async () => {
-  const { hub, api, timers } = await setup();
-  let screen = TRUST_SCREEN;
-  hub.screenLines = () => screen;
+  const { hub, api, timers, attention } = await setup();
+  let trust = true;
+  const screen = typedScreen(api);
+  hub.screenLines = () => trust ? TRUST_SCREEN : screen();
   const { id } = await hub.create({ provider: 'claude-code', projectId: 'p1' });
   await timers.flush();
-  assert.equal(api.calls.some(([name]) => name === 'writeInput'), false);
-  screen = READY_SCREEN;
+  assert.deepEqual(writes(api), []);
+  trust = false;
   await timers.flush();
-  const typed = api.calls.filter(([name]) => name === 'writeInput').map(([, sessionId, data]) => [sessionId, data]);
-  assert.deepEqual(typed, [[id, 'Reply with the single word Ready and do nothing else.'], [id, '\r']]);
+  assert.deepEqual(writes(api), [[id, FIRST], [id, '\r']]);
+  // Its reply is shown but does not notify.
+  hub.event({ type: 'agent.final', sessionId: id, text: 'Ready', at: 5 });
+  assert.equal(attention.some(([kind]) => kind === 'reply'), false);
+  hub.event({ type: 'agent.final', sessionId: id, text: 'Later reply', at: 6 });
+  assert.equal(attention.filter(([kind]) => kind === 'reply').length, 1);
 });
 
-test('no first prompt for other agents, for a session that became ready, or after the time limit', async () => {
+test('Enter is not pressed if the session changed after the first prompt was typed', async () => {
+  const { hub, api, timers } = await setup();
+  hub.screenLines = typedScreen(api);
+  const write = api.writeInput;
+  api.writeInput = async (sessionId, ...rest) => {
+    const result = await write(sessionId, ...rest);
+    hub.event({ type: 'status', sessionId, state: 'working' });
+    return result;
+  };
+  const { id } = await hub.create({ provider: 'claude-code', projectId: 'p1' });
+  await timers.flush();
+  assert.deepEqual(writes(api), [[id, FIRST]]);
+});
+
+test('Enter is not pressed if the box holds more than the first prompt', async () => {
+  const { hub, api, timers } = await setup();
+  const screen = typedScreen(api);
+  hub.screenLines = () => { const lines = screen(); return api.calls.some(([name]) => name === 'writeInput') ? box(`${FIRST} and more`) : lines; };
+  const { id } = await hub.create({ provider: 'claude-code', projectId: 'p1' });
+  await timers.flush();
+  assert.deepEqual(writes(api), [[id, FIRST]]);
+});
+
+test('no first prompt for other agents, while an approval menu shows, for a ready session, or after the time limit', async () => {
   const { hub, api, timers, tick } = await setup();
   hub.screenLines = () => READY_SCREEN;
   await hub.create({ provider: 'codex', projectId: 'p1' });
   await timers.flush();
-  assert.equal(api.calls.some(([name]) => name === 'writeInput'), false);
+  assert.deepEqual(writes(api), []);
 
   hub.screenLines = () => null;
-  const { id } = await hub.create({ provider: 'claude-code', projectId: 'p1' });
-  hub.event({ type: 'status', sessionId: id, state: 'idle' });
+  const menuSession = await hub.create({ provider: 'claude-code', projectId: 'p1' });
+  hub.event(menu(menuSession.id));
   hub.screenLines = () => READY_SCREEN;
   await timers.flush();
-  assert.equal(api.calls.some(([name]) => name === 'writeInput'), false);
+  assert.deepEqual(writes(api), []);
+  hub.event({ type: 'menu', sessionId: menuSession.id, choices: [] });
+
+  hub.screenLines = () => null;
+  const ready = await hub.create({ provider: 'claude-code', projectId: 'p1' });
+  hub.event({ type: 'status', sessionId: ready.id, state: 'idle' });
+  hub.screenLines = () => READY_SCREEN;
+  await timers.flush();
+  assert.equal(writes(api).some(([sessionId]) => sessionId === ready.id), false);
 
   hub.screenLines = () => null;
   const late = await hub.create({ provider: 'claude-code', projectId: 'p1' });
-  tick(91 * 1000);
+  tick(90 * 1000);
   hub.screenLines = () => READY_SCREEN;
   await timers.flush();
-  assert.equal(api.calls.some(([name, sessionId]) => name === 'writeInput' && sessionId === late.id), false);
+  assert.equal(writes(api).some(([sessionId]) => sessionId === late.id), false);
+});
+
+test('Enter waits for the typed first prompt to show on screen', async () => {
+  const { hub, api, timers } = await setup();
+  let echoes = 0;
+  hub.screenLines = () => {
+    const typed = api.calls.some(([name]) => name === 'writeInput');
+    if (!typed) return READY_SCREEN;
+    echoes += 1;
+    return echoes < 3 ? box(FIRST.slice(0, 10)) : box(FIRST);
+  };
+  const { id } = await hub.create({ provider: 'claude-code', projectId: 'p1' });
+  await timers.flush();
+  assert.deepEqual(writes(api), [[id, FIRST], [id, '\r']]);
 });
